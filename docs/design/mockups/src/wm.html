@@ -1,0 +1,93 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css">
+<style>
+body { width: 1400px; padding: 16px; }
+.win { height: 700px; }
+.body { flex: 1; display: grid; grid-template-columns: 1.25fr 1fr; gap: 8px; padding: 8px; min-height: 0; }
+.ctl { display:flex; gap:6px; align-items:center; padding:6px 10px; border-bottom:1px solid #dde1e8; background:#fbfcfd; font-size:12px; }
+.search { border: 1px solid #9aa6b8; border-radius: 5px; padding: 3px 8px; background: #fff; }
+</style></head><body>
+<div class="win">
+ <div class="titlebar"><span class="dot" style="background:#ec6a5e"></span><span class="dot" style="background:#f4bf4f"></span><span class="dot" style="background:#61c554"></span><span style="margin-left:10px">Soar Debugger — Working memory and preferences (decision 27)</span></div>
+ <div class="body">
+  <div class="panel">
+   <div class="ph"><span class="tab on" style="border-radius:5px;padding:2px 9px">Working memory</span><span class="r"><span class="btn" style="padding:1px 7px">Tree</span><span class="btn primary" style="padding:1px 7px">Graph</span></span></div>
+   <div class="ctl"><span class="gray">Root</span><span class="search mono">S3</span><span class="gray">Depth</span><span class="btn" style="padding:1px 7px">3 ▾</span><span class="gray">Compare with</span><span class="btn" style="padding:1px 7px">decision 24 ▾</span><span style="margin-left:auto" class="search mono" >(&lt;j&gt; ^contents 1)</span><span class="gray">1 match</span></div>
+   <div class="pb" style="padding:0">
+    <svg width="720" height="520" font-family="Liberation Mono, monospace" font-size="12">
+     <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8a93a3"/></marker>
+     <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2f9a4a"/></marker></defs>
+     <g stroke="#8a93a3" stroke-width="1.2" fill="none" marker-end="url(#a)">
+      <path d="M380 228 L380 92"/>
+      <path d="M428 240 L548 136"/>
+      <path d="M340 236 L222 146"/>
+      <path d="M340 264 L222 354"/>
+      <path d="M428 262 L548 368"/>
+      <path d="M150 116 L82 78"/>
+      <path d="M150 386 L82 318"/>
+     </g>
+     <g stroke="#2f9a4a" stroke-width="2" fill="none" marker-end="url(#ag)">
+      <path d="M410 276 C430 360 480 400 548 392"/>
+      <path d="M150 144 L82 196"/>
+      <path d="M150 394 L82 446"/>
+      <path d="M180 392 L180 452"/>
+     </g>
+     <g font-size="11.5" fill="#5b6474">
+      <text x="388" y="165">^superstate</text>
+      <text x="500" y="202">^operator</text>
+      <text x="286" y="176">^jug</text>
+      <text x="286" y="334">^jug</text>
+      <text x="500" y="300">^desired</text>
+      <text x="100" y="70">^volume</text>
+      <text x="100" y="310">^volume</text>
+      <text x="322" y="352" fill="#1d7a36">^success + d27</text>
+      <text x="20" y="152" fill="#1d7a36">^contents</text><text x="20" y="166" fill="#1d7a36">+ d25</text>
+      <text x="20" y="404" fill="#1d7a36">^contents</text><text x="20" y="418" fill="#1d7a36">+ d25</text>
+      <text x="188" y="428" fill="#1d7a36">^empty + d25</text>
+     </g>
+     <g><rect x="330" y="226" width="100" height="50" rx="25" fill="#e3ecfd" stroke="#2f6fde" stroke-width="2"/><text x="380" y="256" text-anchor="middle" font-weight="700">S3</text></g>
+     <g><rect x="335" y="58" width="90" height="34" rx="17" fill="#fff" stroke="#8a93a3"/><text x="380" y="79" text-anchor="middle" fill="#2453b8">S2</text></g>
+     <g><rect x="548" y="112" width="130" height="34" rx="17" fill="#fff" stroke="#8a93a3"/><text x="613" y="133" text-anchor="middle"><tspan fill="#2453b8">O22</tspan> pour</text></g>
+     <g><rect x="548" y="364" width="110" height="34" rx="17" fill="#fff" stroke="#8a93a3"/><text x="603" y="385" text-anchor="middle" fill="#2453b8">D1</text></g>
+     <g><rect x="135" y="112" width="90" height="34" rx="17" fill="#fff" stroke="#8a93a3"/><text x="180" y="133" text-anchor="middle" fill="#2453b8">J3</text></g>
+     <g><rect x="135" y="358" width="90" height="34" rx="17" fill="#fff" stroke="#8a93a3"/><text x="180" y="379" text-anchor="middle" fill="#2453b8">J4</text></g>
+     <g><rect x="22" y="62" width="60" height="26" rx="5" fill="#f4f6f9" stroke="#c3cad5"/><text x="52" y="79" text-anchor="middle">3</text></g>
+     <g><rect x="22" y="186" width="60" height="26" rx="5" fill="#e5f5e9" stroke="#2f9a4a"/><text x="52" y="203" text-anchor="middle">3</text></g>
+     <g><rect x="22" y="302" width="60" height="26" rx="5" fill="#f4f6f9" stroke="#c3cad5"/><text x="52" y="319" text-anchor="middle">5</text></g>
+     <g><rect x="22" y="436" width="60" height="26" rx="5" fill="#e5f5e9" stroke="#2f9a4a"/><text x="52" y="453" text-anchor="middle">1</text></g>
+     <rect x="16" y="430" width="72" height="38" rx="7" fill="none" stroke="#e0a000" stroke-width="2"/>
+     <g><rect x="150" y="452" width="60" height="26" rx="5" fill="#e5f5e9" stroke="#2f9a4a"/><text x="180" y="469" text-anchor="middle">4</text></g>
+     <text x="16" y="490" font-size="11.5" fill="#b45d09" font-family="Inter, sans-serif">search hit: (J4 ^contents 1)</text>
+     <g font-family="Inter, sans-serif" font-size="11.5" fill="#5b6474">
+      <rect x="470" y="430" width="236" height="76" rx="6" fill="#fff" stroke="#d5dae2"/>
+      <text x="482" y="450" font-weight="600" fill="#1f2430">Key</text>
+      <rect x="482" y="460" width="12" height="12" rx="3" fill="#e5f5e9" stroke="#2f9a4a"/><text x="500" y="470">added since decision 24</text>
+      <rect x="482" y="480" width="12" height="12" rx="3" fill="#fff" stroke="#8a93a3"/><text x="500" y="490">unchanged · click to expand</text>
+     </g>
+    </svg>
+   </div>
+  </div>
+  <div class="panel">
+   <div class="ph"><span class="tab" style="border-radius:5px;padding:2px 9px;font-weight:400">Working memory</span><span class="tab on" style="border-radius:5px;padding:2px 9px">Preferences</span><span class="r">S1 operators · tie at d22, resolved in S2</span></div>
+   <div class="pb">
+    <div style="margin:4px 0 10px">Selected after d27: <b>O7</b> (pour J1 → J2), from <span class="link">O7 &gt; O9</span> made by look-ahead success in S3.</div>
+    <table class="t">
+     <tr><th>Operator</th><th>Preferences</th><th>Evaluation</th><th>Made by</th></tr>
+     <tr style="background:#eef8f1"><td class="mono"><span class="link">O7</span> pour J1→J2</td><td class="mono">+  &gt;O9</td><td><span class="chip g">success</span></td><td class="mono" style="font-size:11px">selection*…*success</td></tr>
+     <tr><td class="mono"><span class="link">O8</span> empty J1</td><td class="mono">+</td><td><span class="chip gr">partial</span></td><td class="mono" style="font-size:11px">water-jug*propose*empty</td></tr>
+     <tr><td class="mono"><span class="link">O9</span> fill J2</td><td class="mono">+  <span class="red">worst</span></td><td><span class="chip r">failure</span></td><td class="mono" style="font-size:11px">selection*…*failure</td></tr>
+    </table>
+    <div style="font-weight:600;margin:16px 0 6px">Evaluations in S2</div>
+    <table class="t">
+     <tr><th>Evaluation</th><th>Operator</th><th>Value</th><th>Decisions</th></tr>
+     <tr><td class="mono"><span class="link">E1</span></td><td class="mono">O9</td><td>failure</td><td>23</td></tr>
+     <tr><td class="mono"><span class="link">E2</span></td><td class="mono">O7</td><td>success, depth 2</td><td>24–27</td></tr>
+     <tr><td class="mono"><span class="link">E3</span></td><td class="mono">O8</td><td class="gray">not run</td><td class="gray">—</td></tr>
+    </table>
+    <div style="font-weight:600;margin:16px 0 6px">Why this impasse</div>
+    <div style="line-height:20px">S1 had three acceptable operators (O7, O8, O9) and no preferences to choose among them, so decision 22 ended in an <span class="orange">operator tie</span>.</div>
+    <div class="sub" style="margin-top:12px">Built from <span class="mono">preferences S1 operator --names</span> and the recorded firings; values link to the trace.</div>
+   </div>
+  </div>
+ </div>
+</div>
+</body></html>

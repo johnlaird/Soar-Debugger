@@ -1,0 +1,137 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css">
+<style>
+body { width: 1600px; height: 1000px; padding: 16px; }
+.win { height: 968px; }
+.grid { flex: 1; display: grid; grid-template-columns: 290px 1fr 420px; grid-template-rows: 1fr 150px; gap: 8px; padding: 8px; min-height: 0; }
+.left { grid-row: 1; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.center { display: flex; flex-direction: column; min-height: 0; }
+.right { min-height: 0; }
+.bottom { grid-column: 1 / 4; }
+.gs-row { padding: 6px 8px; border-radius: 5px; margin-bottom: 4px; border: 1px solid #e3e7ee; }
+.gs-row b { font-weight: 600; }
+.lanes { position: relative; height: 100%; }
+</style></head><body>
+<div class="win">
+ <div class="titlebar"><span class="dot" style="background:#ec6a5e"></span><span class="dot" style="background:#f4bf4f"></span><span class="dot" style="background:#61c554"></span><span style="margin-left:10px">Soar Debugger — water-jug-lookahead (Soar 9.6.4, localhost:12121)</span></div>
+ <div class="toolbar">
+  <span class="tab on">water-jug</span><span class="tab">tank-1</span><span class="tab" style="color:#888">+</span>
+  <span class="sep"></span>
+  <span class="btn">Step phase</span><span class="btn">Step decision</span><span class="btn">Run 10</span><span class="btn primary">Run ▸</span><span class="btn stop">■ Stop</span>
+  <span class="sep"></span>
+  <span class="btn">Init</span><span class="btn">Source…</span>
+  <span class="sep"></span>
+  <span class="pill">Decision <b>27</b></span><span class="pill">Firings 412</span><span class="pill">Phase: output</span><span class="pill">Breakpoints 3</span>
+  <span style="margin-left:auto" class="pill"><span class="dot" style="background:#2fa34a;width:8px;height:8px"></span> Connected · stopped at breakpoint</span>
+  <span class="btn">Layout: Default ▾</span>
+ </div>
+ <div class="grid">
+  <div class="left">
+   <div class="panel" style="flex:1.1">
+    <div class="ph">Goal stack <span class="r">depth 3</span></div>
+    <div class="pb">
+     <div class="gs-row"><b>S1</b> water-jug <span class="sub">· from d1</span><br><span class="mono">  O: </span><span class="link">O7</span> (pour) <span class="chip o">tie</span></div>
+     <div class="gs-row" style="margin-left:14px"><b>S2</b> <span class="orange">operator tie</span> <span class="sub">· from d22</span><br><span class="mono">  O: </span><span class="link">O19</span> (evaluate-operator)</div>
+     <div class="gs-row sel" style="margin-left:28px"><b>S3</b> <span class="orange">operator no-change</span> <span class="sub">· from d24</span><br><span class="mono">  O: </span><span class="link">O22</span> (pour)  <span class="chip b">look-ahead</span></div>
+    </div>
+   </div>
+   <div class="panel" style="flex:1">
+    <div class="ph">Task <span class="r">S1 ^desireds</span></div>
+    <div class="pb">
+     <div style="margin-bottom:6px">jug <span class="gray">volume</span> 3 <span class="gray">contents</span> 1 <span class="chip r">not achieved</span></div>
+     <div style="margin-bottom:10px" class="sub">look-ahead S3: <span class="green">achieved in 2 steps</span></div>
+     <div style="font-weight:600;font-size:12px;margin-bottom:4px">Rejected / failed operators</div>
+     <div class="mono" style="font-size:11.5px">empty(J1)   <span class="gray">rejected d23, tried</span>
+fill(J2)    <span class="gray">rejected d23, tried</span></div>
+     <div style="margin-top:8px" class="sub">stuck-wait 0 / 10 · output errors 0</div>
+    </div>
+   </div>
+  </div>
+  <div class="center panel">
+   <div class="ph">Trace <span class="r"><span class="chip b">decisions</span><span class="chip b">firings</span><span class="chip gr">WMEs</span><span class="chip b">prefs</span><span class="btn" style="padding:1px 7px">⌕ Find</span><span class="btn" style="padding:1px 7px">Fold all</span></span></div>
+   <div class="pb mono trace" style="padding-top:4px">
+<div class="tline"><span class="n">1:</span><span class="fold">▸</span>O: O1 (initialize-water-jug)</div>
+<div class="tline"><span class="n">2:</span><span class="fold">▸</span>O: O3 (fill)</div>
+<div class="tline"><span class="n"></span><span class="fold"> </span><span class="purple">Firing water-jug*apply*fill</span></div>
+<div class="tline"><span class="n">…</span><span class="fold"> </span><span class="gray">decisions 3–21 folded (19)</span></div>
+<div class="tline"><span class="n">22:</span><span class="fold">▾</span><span class="orange">==&gt;S: S2 (operator tie)</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;<span class="purple">Firing selection*propose*evaluate-operator</span> <span class="gray">×3</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;<span class="teal">Preference: (S2 ^operator O15 +) (S2 ^operator O19 +)</span></div>
+<div class="tline"><span class="n">23:</span><span class="fold">▸</span>&nbsp;&nbsp;&nbsp;O: O15 (evaluate-operator) <span class="gray">fill J2 → failure</span></div>
+<div class="tline"><span class="n">24:</span><span class="fold">▾</span>&nbsp;&nbsp;&nbsp;O: <span class="link">O19</span> (evaluate-operator)</div>
+<div class="tline"><span class="n"></span><span class="fold">▾</span>&nbsp;&nbsp;&nbsp;<span class="orange">==&gt;S: S3 (operator no-change)</span></div>
+<div class="tline"><span class="n">25:</span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;O: O20 (pour)</div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing <span class="link">water-jug*apply*pour*source-empties</span></span></div>
+<div class="tline add"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="green">=&gt;WM: (J4 ^contents 1)</span></div>
+<div class="tline del"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&lt;=WM: (J4 ^contents 4)</div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing water-jug*elaborate*empty</span> <span class="gray">×2</span></div>
+<div class="tline"><span class="n">26:</span><span class="fold">▸</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;O: O21 (empty)</div>
+<div class="tline sel"><span class="n">27:</span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;O: <span class="link">O22</span> (pour)  <span class="chip r">● breakpoint: desired achieved in look-ahead</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing <span class="link">water-jug*evaluate*state*success</span></span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="teal">Preference: (S1 ^operator O7 &gt; O9)</span></div>
+   </div>
+   <div style="border-top:1px solid #dde1e8;height:250px;display:flex;flex-direction:column">
+    <div class="ph" style="background:#f8f9fb">Interaction <span class="r">history ↑↓ · Tab completes</span></div>
+    <div class="pb mono" style="padding-top:4px"><span class="blue">soar&gt;</span> run
+<span class="gray">Stopped at decision 27: breakpoint "desired achieved in look-ahead"</span>
+<span class="blue">soar&gt;</span> print --depth 2 S3
+(S3 ^jug <span class="link">J3</span> ^jug <span class="link">J4</span> ^name water-jug ^operator <span class="link">O22</span> ^superstate <span class="link">S2</span> ...)
+<span class="blue">soar&gt;</span> matches water-jug*detect*goal*achieved
+<span class="gray">… opened in Rules tab</span></div>
+    <div class="prompt"><span class="blue mono">soar&gt;</span><div class="in mono">preferences S2 operator --names<span class="caret"></span></div><span class="btn">Run cmd</span></div>
+   </div>
+  </div>
+  <div class="right panel">
+   <div class="ph"><span class="tab on" style="border-radius:5px;padding:2px 9px">Working memory</span><span class="tab" style="border-radius:5px;padding:2px 9px;font-weight:400">Preferences</span><span class="tab" style="border-radius:5px;padding:2px 9px;font-weight:400">Rule</span><span class="r">Tree ▾</span></div>
+   <div class="pb mono">
+<b>S3</b> <span class="gray">state · root</span>          <span class="chip gr">📌 pin</span>
+├─ ^name water-jug
+├─ ^superstate <span class="link">S2</span>
+├─ ^operator <span class="link">O22</span> (pour)
+├─ ^jug <span class="link">J3</span>
+│  ├─ ^volume 3
+│  ├─ ^contents 3
+│  └─ ^empty 0
+├─ ^jug <span class="link">J4</span>
+│  ├─ ^volume 5
+<span class="add">│  ├─ ^contents 1          <span class="green">+ d25 o</span></span>
+<span class="del">│  ├─ <s>^contents 4</s>          − d25</span>
+<span class="add">│  └─ ^empty 4             <span class="green">+ d25 i</span></span>
+├─ ^desired <span class="link">D1</span>
+│  └─ ^jug <span class="gray">…</span>
+└─ ^success <span class="link">D1</span>                <span class="green">+ d27 i</span>
+
+<span class="gray">Pinned</span>
+<b>S1</b> ^io.output-link <span class="link">I3</span>  <span class="gray">(empty)</span>
+<b>S1</b> ^jug <span class="link">J1</span>
+   ├─ ^volume 5
+   ├─ ^contents 4
+   └─ ^empty 1
+<b>S1</b> ^jug <span class="link">J2</span>
+   ├─ ^volume 3
+   ├─ ^contents 0
+   └─ ^empty 3
+   </div>
+   <div style="border-top:1px solid #dde1e8;padding:6px 10px" class="sub">Changes shown for decision 27 vs 24 · <span class="green">+3</span> <span class="red">−1</span> · <span class="link">created by water-jug*apply*pour*source-empties</span></div>
+  </div>
+  <div class="bottom panel">
+   <div class="ph">Timeline <span class="r">decisions 1–27 · drag to look back · <span class="chip r">● 3 breakpoints</span></span></div>
+   <div class="pb">
+    <svg width="1530" height="100" font-size="11" font-family="Segoe UI, Arial">
+     <text x="0" y="20" fill="#5b6474">S1</text><text x="0" y="48" fill="#5b6474">S2</text><text x="0" y="76" fill="#5b6474">S3</text>
+     <g fill="#d6e2f8" stroke="#8aa6dc">
+      <rect x="40" y="9" width="48" height="16" rx="3"/><rect x="92" y="9" width="48" height="16" rx="3"/>
+      <rect x="144" y="9" width="1000" height="16" rx="3" fill="#eef2f8"/>
+      <rect x="1148" y="9" width="62" height="16" rx="3"/>
+     </g>
+     <text x="46" y="21" fill="#1f2430">init</text><text x="100" y="21" fill="#1f2430">fill</text><text x="520" y="21" fill="#7a8394">fill · pour · empty … (19)</text><text x="1154" y="21" fill="#1f2430">pour</text>
+     <rect x="1148" y="37" width="320" height="16" rx="3" fill="#fde7cf" stroke="#e0a462"/><text x="1154" y="49" fill="#8a4a0a">tie: evaluate ×2</text>
+     <rect x="1265" y="65" width="200" height="16" rx="3" fill="#fde7cf" stroke="#e0a462"/><text x="1271" y="77" fill="#8a4a0a">no-change: pour, empty, pour</text>
+     <line x1="1462" y1="2" x2="1462" y2="92" stroke="#2f6fde" stroke-width="2"/><polygon points="1456,0 1468,0 1462,8" fill="#2f6fde"/>
+     <circle cx="1462" cy="73" r="5" fill="#d23b3b"/><circle cx="1210" cy="17" r="4" fill="#d23b3b" opacity=".5"/>
+     <g fill="#b7c3d6"><rect x="40" y="88" width="3" height="6"/><rect x="200" y="86" width="3" height="8"/><rect x="400" y="84" width="3" height="10"/><rect x="700" y="87" width="3" height="7"/><rect x="1000" y="85" width="3" height="9"/><rect x="1150" y="82" width="3" height="12"/><rect x="1300" y="80" width="3" height="14"/><rect x="1400" y="83" width="3" height="11"/></g>
+    </svg>
+   </div>
+  </div>
+ </div>
+</div>
+</body></html>

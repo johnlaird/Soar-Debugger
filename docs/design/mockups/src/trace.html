@@ -1,0 +1,81 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css">
+<style>
+body { width: 1400px; padding: 16px; }
+.win { height: 960px; position: relative; }
+.body { flex: 1; display: flex; flex-direction: column; padding: 8px; gap: 8px; min-height: 0; }
+.filterbar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid #dde1e8; background: #fbfcfd; font-size: 12px; }
+.search { border: 1px solid #9aa6b8; border-radius: 5px; padding: 3px 8px; width: 260px; background: #fff; }
+.pop { position: absolute; background: #fff; border: 1px solid #b9c0cc; border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.18); font-size: 12px; }
+.pop .it { padding: 4px 10px; }
+.pop .it.on { background: #e3ecfd; }
+.kw { color: #7a3db8; font-weight: 600; } .var { color: #0f7a7a; } .attr { color: #2453b8; } .const { color: #b45d09; }
+</style></head><body>
+<div class="win">
+ <div class="titlebar"><span class="dot" style="background:#ec6a5e"></span><span class="dot" style="background:#f4bf4f"></span><span class="dot" style="background:#61c554"></span><span style="margin-left:10px">Soar Debugger — Trace and interaction (layout: Trace only)</span></div>
+ <div class="body">
+  <div class="panel" style="flex:1">
+   <div class="ph">Trace <span class="r">412 firings · 27 decisions · 1,904 records · stored on disk</span></div>
+   <div class="filterbar">
+    <span class="gray">Show:</span>
+    <span class="chip b">☑ decisions</span><span class="chip b">☑ phases</span><span class="chip b">☑ firings</span><span class="chip gr">☐ retractions</span><span class="chip b">☑ WME changes</span><span class="chip b">☑ preferences</span><span class="chip b">☑ output</span>
+    <span class="sep"></span>
+    <span class="gray">Depth ≤</span><span class="btn" style="padding:1px 7px">all ▾</span>
+    <span style="margin-left:auto" class="search mono">rule: water-jug*apply*pour*</span><span class="gray">3 of 7</span><span class="btn" style="padding:1px 7px">↑</span><span class="btn" style="padding:1px 7px">↓</span>
+   </div>
+   <div class="pb mono trace" style="padding-top:6px">
+<div class="tline"><span class="n">21:</span><span class="fold">▸</span>O: O14 (pour) <span class="gray">· 4 firings, 3 WME changes</span></div>
+<div class="tline"><span class="n">22:</span><span class="fold">▾</span><span class="orange">==&gt;S: S2 (operator tie)</span>  <span class="chip o">impasse</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;<span class="gray">--- elaboration phase ---</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;<span class="purple">Firing selection*elaborate*name</span></div>
+<div class="tline"><span class="n"></span><span class="fold">▸</span>&nbsp;&nbsp;&nbsp;<span class="purple">Firing selection*propose*evaluate-operator</span> <span class="gray">×3 (O15, O17, O19)</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;<span class="teal">Preference: (S2 ^operator O15 + =) (S2 ^operator O17 + =) (S2 ^operator O19 + =)</span></div>
+<div class="tline"><span class="n">23:</span><span class="fold">▸</span>&nbsp;&nbsp;&nbsp;O: O15 (evaluate-operator) <span class="gray">fill J2 → value failure</span></div>
+<div class="tline"><span class="n">24:</span><span class="fold">▾</span>&nbsp;&nbsp;&nbsp;O: <span class="link">O19</span> (evaluate-operator)</div>
+<div class="tline"><span class="n"></span><span class="fold">▾</span>&nbsp;&nbsp;&nbsp;<span class="orange">==&gt;S: S3 (operator no-change)</span>  <span class="chip o">impasse</span> <span class="chip b">look-ahead</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing selection*apply*state*evaluation</span></div>
+<div class="tline"><span class="n">25:</span><span class="fold">▾</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;O: O20 (pour)</div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="gray">--- application phase ---</span></div>
+<div class="tline hl"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing <span class="link">water-jug*apply*pour*source-empties</span></span></div>
+<div class="tline add"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;=&gt;WM: (<span class="link">J4</span> ^contents 1)</div>
+<div class="tline del"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&lt;=WM: (<span class="link">J4</span> ^contents 4)</div>
+<div class="tline add"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;=&gt;WM: (<span class="link">J3</span> ^contents 3)</div>
+<div class="tline del"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&lt;=WM: (<span class="link">J3</span> ^contents 0)</div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing water-jug*elaborate*empty</span> <span class="gray">×2</span></div>
+<div class="tline"><span class="n">26:</span><span class="fold">▸</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;O: O21 (empty) <span class="gray">· 3 firings, 2 WME changes</span></div>
+<div class="tline sel"><span class="n">27:</span><span class="fold">▾</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;O: <span class="link">O22</span> (pour)  <span class="chip r">● breakpoint 2</span></div>
+<div class="tline hl"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing <span class="link">water-jug*apply*pour*target-fills</span></span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="purple">Firing <span class="link">water-jug*evaluate*state*success</span></span></div>
+<div class="tline add"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;=&gt;WM: (S3 ^success <span class="link">D1</span>)</div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="teal">Preference: (S1 ^operator O7 &gt; O9)</span></div>
+<div class="tline"><span class="n"></span><span class="fold"> </span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="blue">write: Look-ahead found a solution: pour, empty, pour</span></div>
+   </div>
+  </div>
+  <div class="panel" style="height:360px">
+   <div class="ph">Interaction <span class="r">history: 312 commands (search: Ctrl+R) · Shift+Enter for a new line</span></div>
+   <div class="pb mono" style="padding-top:4px"><span class="blue">soar&gt;</span> source water-jug-lookahead.soar
+<span class="gray">Sourced 38 productions from 2 files.</span>
+<span class="red">Error: water-jug-lookahead.soar:57 — unknown attribute test in rule water-jug*propose*pour</span>  <span class="link">open file at line 57</span>
+<span class="blue">soar&gt;</span> sp {water-jug*propose*pour
+       (<span class="kw">state</span> <span class="var">&lt;s&gt;</span> <span class="attr">^name</span> <span class="const">water-jug</span>
+                  <span class="attr">^jug</span> <span class="var">&lt;i&gt;</span> { &lt;&gt; <span class="var">&lt;i&gt;</span> <span class="var">&lt;j&gt;</span> })
+       (<span class="var">&lt;i&gt;</span> <span class="attr">^contents</span> &gt; 0)
+       (<span class="var">&lt;j&gt;</span> <span class="attr">^empty</span> &gt; 0)
+    --&gt;
+       (<span class="var">&lt;s&gt;</span> <span class="attr">^operator</span> <span class="var">&lt;o&gt;</span> + =)
+       (<span class="var">&lt;o&gt;</span> <span class="attr">^name</span> <span class="const">pour</span> <span class="attr">^empty-jug</span> <span class="var">&lt;i&gt;</span> <span class="attr">^fill-jug</span> <span class="var">&lt;j&gt;</span>)}
+<span class="gray">Production water-jug*propose*pour replaced. Write the change to water-jug-lookahead.soar?</span>  <span class="btn" style="padding:0 6px">Write</span> <span class="btn" style="padding:0 6px">No</span></div>
+   <div class="prompt"><span class="blue mono">soar&gt;</span><div class="in mono">matches water-jug*det<span class="caret"></span></div><span class="btn">Run cmd</span></div>
+  </div>
+ </div>
+ <div class="pop" style="left:250px; bottom:62px; width:330px">
+  <div class="it on mono">water-jug*detect*goal*achieved</div>
+  <div class="it mono">water-jug*detect*failure</div>
+  <div class="it" style="color:#7a8394;border-top:1px solid #eef0f4">rules · Tab to complete</div>
+ </div>
+ <div class="pop" style="left:470px; top:448px; width:400px; padding:8px 10px; line-height:18px">
+  <div style="font-weight:600">J4 <span class="gray" style="font-weight:400">· hover on identifier</span></div>
+  <div class="mono" style="font-size:11.5px">(J4 ^volume 5 ^contents 1 ^empty 4)</div>
+  <div class="sub">in S3 ^jug · copied from J1 at d24 · <span class="link">open in inspector</span></div>
+ </div>
+</div>
+</body></html>

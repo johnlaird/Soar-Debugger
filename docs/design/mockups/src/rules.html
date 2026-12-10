@@ -1,0 +1,84 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css">
+<style>
+body { width: 1400px; padding: 16px; }
+.win { height: 690px; }
+.body { flex: 1; display: grid; grid-template-columns: 330px 1fr; gap: 8px; padding: 8px; min-height: 0; }
+.search { border: 1px solid #9aa6b8; border-radius: 5px; padding: 4px 8px; background: #fff; margin-bottom: 8px; }
+.grp { font-weight: 600; font-size: 12px; margin: 8px 0 3px; color: #3a4252; }
+.rl { font-family: "Liberation Mono", monospace; font-size: 11.5px; padding: 3px 6px; border-radius: 4px; display: flex; }
+.rl .c { margin-left: auto; color: #7a8394; }
+.rl.on { background: #e3ecfd; outline: 1px solid #9cb8f0; }
+.cond { display: grid; grid-template-columns: 70px 1fr 260px; align-items: center; border-bottom: 1px solid #eef0f4; font-family: "Liberation Mono", monospace; font-size: 12.5px; }
+.cond > div { padding: 6px 8px; }
+.cnt { text-align: right; font-weight: 700; }
+.bar { height: 10px; background: #d6e2f8; border-radius: 3px; display: inline-block; vertical-align: middle; }
+.fail { background: #fdf1f0; }
+.fail .cnt { color: #b42318; }
+.kw { color: #7a3db8; font-weight: 600; } .var { color: #0f7a7a; } .attr { color: #2453b8; } .const { color: #b45d09; }
+</style></head><body>
+<div class="win">
+ <div class="titlebar"><span class="dot" style="background:#ec6a5e"></span><span class="dot" style="background:#f4bf4f"></span><span class="dot" style="background:#61c554"></span><span style="margin-left:10px">Soar Debugger — Rules (layout: Rule debugging)</span></div>
+ <div class="body">
+  <div class="panel">
+   <div class="ph">Rule browser <span class="r">38 rules · 2 files</span></div>
+   <div class="pb">
+    <div class="search mono">detect</div>
+    <div style="display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap"><span class="chip b">propose</span><span class="chip b">apply</span><span class="chip b">elaborate</span><span class="chip gr">chunk</span><span class="chip gr">never fired</span></div>
+    <div class="grp">water-jug-lookahead.soar</div>
+    <div class="rl on">water-jug*detect*goal*achieved<span class="c">0</span></div>
+    <div class="rl">water-jug*detect*failure<span class="c">0</span></div>
+    <div class="grp">selection.soar <span class="gray" style="font-weight:400">(default rules)</span></div>
+    <div class="rl">selection*detect*success<span class="c">1</span></div>
+    <div class="rl">selection*detect*failure<span class="c">1</span></div>
+    <div class="grp" style="margin-top:18px">Why-not for a WME</div>
+    <div class="search mono" style="margin-bottom:4px">(J2 ^contents 1)</div>
+    <div class="sub" style="line-height:18px">Rules that could create it:<br>
+     <span class="mono" style="font-size:11.5px">water-jug*apply*pour*target-fills</span> <span class="chip o">3 of 4</span><br>
+     <span class="mono" style="font-size:11.5px">water-jug*apply*fill</span> <span class="chip r">1 of 3</span></div>
+   </div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:8px;min-height:0">
+   <div class="panel" style="flex:1">
+    <div class="ph">water-jug*detect*goal*achieved <span class="chip gr">elaborate</span> <span class="r">water-jug-lookahead.soar : 88 · fired 0 times · <span class="btn" style="padding:1px 7px">Edit</span> <span class="btn" style="padding:1px 7px">Interrupt on fire</span></span></div>
+    <div class="pb" style="padding:0">
+     <div style="padding:8px 10px;border-bottom:1px solid #dde1e8;background:#fbfcfd">Does not match: condition 4 has no match. The closest WMEs are shown on its right.</div>
+     <div class="cond" style="background:#f8f9fb;font-family:Inter,sans-serif;font-size:12px;color:#5b6474;font-weight:600"><div style="text-align:right">Matches</div><div>Condition</div><div>Closest WMEs</div></div>
+     <div class="cond"><div class="cnt">2</div><div>(<span class="kw">state</span> <span class="var">&lt;s&gt;</span> <span class="attr">^name</span> <span class="const">water-jug</span>)</div><div class="gray" style="font-size:11.5px">S1, S3</div></div>
+     <div class="cond"><div class="cnt">4</div><div>(<span class="var">&lt;s&gt;</span> <span class="attr">^jug</span> <span class="var">&lt;j&gt;</span>)</div><div class="gray" style="font-size:11.5px">J1 J2 · J3 J4</div></div>
+     <div class="cond"><div class="cnt">2</div><div>(<span class="var">&lt;j&gt;</span> <span class="attr">^volume</span> <span class="const">3</span>)</div><div class="gray" style="font-size:11.5px">J2, J3</div></div>
+     <div class="cond fail"><div class="cnt">0 ✕</div><div>(<span class="var">&lt;j&gt;</span> <span class="attr">^contents</span> <span class="const">1</span>)</div><div style="font-size:11.5px">(J2 ^contents 0) (<span class="link">J3</span> ^contents 3)</div></div>
+     <div class="cond" style="color:#5b6474"><div></div><div>--&gt;</div><div></div></div>
+     <div class="cond"><div></div><div>(write (crlf) |The problem has been solved.|) (halt)</div><div></div></div>
+     <div style="padding:10px;line-height:20px;border-top:1px solid #dde1e8">
+      <b>Reading:</b> the 3-gallon jug never holds 1 in S1 or S3. In the look-ahead state S3 the 5-gallon jug <span class="link">J4</span> holds 1, which the rule does not test; <span class="link">water-jug*evaluate*state*success</span> tests the desired instead.
+     </div>
+    </div>
+   </div>
+   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;height:230px">
+    <div class="panel">
+     <div class="ph">Firings with bindings <span class="r">water-jug*apply*pour*source-empties · last 2 of 6</span></div>
+     <div class="pb">
+      <table class="t">
+       <tr><th>#</th><th>&lt;s&gt;</th><th>&lt;o&gt;</th><th>&lt;i&gt;</th><th>&lt;j&gt;</th><th>Decision</th></tr>
+       <tr><td>1</td><td class="mono"><span class="link">S1</span></td><td class="mono">O14</td><td class="mono">J1</td><td class="mono">J2</td><td>21</td></tr>
+       <tr style="background:#e3ecfd"><td>2</td><td class="mono"><span class="link">S3</span></td><td class="mono">O20</td><td class="mono"><span class="link">J4</span></td><td class="mono">J3</td><td>25</td></tr>
+      </table>
+     </div>
+    </div>
+    <div class="panel">
+     <div class="ph">Firing history <span class="r">water-jug*apply*pour*source-empties · 6 firings</span></div>
+     <div class="pb">
+      <svg width="500" height="120" viewBox="0 0 560 120" font-family="Inter, sans-serif" font-size="11">
+       <line x1="20" y1="80" x2="540" y2="80" stroke="#b7c3d6"/>
+       <g fill="#7a8394"><text x="16" y="100">1</text><text x="140" y="100">8</text><text x="270" y="100">14</text><text x="400" y="100">21</text><text x="520" y="100">27</text></g>
+       <g fill="#2f6fde"><rect x="100" y="56" width="5" height="24"/><rect x="180" y="56" width="5" height="24"/><rect x="250" y="56" width="5" height="24"/><rect x="330" y="56" width="5" height="24"/><rect x="410" y="56" width="5" height="24"/></g>
+       <rect x="478" y="40" width="7" height="40" fill="#2f6fde"/><text x="420" y="32" fill="#1f2430">d25 in S3</text>
+       <text x="20" y="20" fill="#5b6474">Decision</text>
+      </svg>
+     </div>
+    </div>
+   </div>
+  </div>
+ </div>
+</div>
+</body></html>
