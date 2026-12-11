@@ -520,6 +520,20 @@ impl KernelAdapter for FakeKernel {
                 }
                 Ok(CommandOutput::ok(out))
             }
+            // Like Soar-Lite: no episodic memory, RL or chunking. Semantic
+            // memory is there but off.
+            ["epmem" | "rl" | "chunk" | "explain", ..] => Ok(CommandOutput::error(format!(
+                "unknown command: {}",
+                words[0]
+            ))),
+            ["smem"] => Ok(CommandOutput::ok("Enabled     off\n")),
+            ["stats"] => {
+                let d = self.state.lock().unwrap().decisions[agent];
+                Ok(CommandOutput::ok(format!(
+                    "2 productions (0 default, 2 user, 0 chunks)\n{d} decisions\n\
+                     {d} production firings\nWM size: 7 current, 7.000 mean, 7 maximum\n"
+                )))
+            }
             ["matches", .., "fake*propose*wait"] => Ok(CommandOutput::ok(
                 "   1 (state <s> ^superstate nil)\n\n1 complete matches.\n*** Complete Matches ***\n(2: S1 ^superstate nil)\n \n",
             )),

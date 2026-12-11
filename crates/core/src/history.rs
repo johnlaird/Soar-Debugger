@@ -24,7 +24,7 @@
 //! firing counts, output commands, errors, breakpoint hits) stay in memory
 //! for the timeline.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -255,6 +255,15 @@ pub struct DecisionRecord {
     /// Breakpoints hit in this decision.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hits: Vec<u32>,
+    /// Semantic and episodic memory activity (stage 5): commands put on a
+    /// `^smem.command` or `^epmem.command` link and results on the
+    /// `^result` link, such as `smem query`, `smem success`,
+    /// `epmem memory-id 12`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<String>,
+    /// Working-memory size at the end of the decision, once known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wm_size: Option<u64>,
     /// Started by its input phase; its decision line has not come yet.
     #[serde(skip)]
     pub pending: bool,
@@ -272,6 +281,8 @@ impl DecisionRecord {
             outputs: Vec::new(),
             errors: Vec::new(),
             hits: Vec::new(),
+            memory: Vec::new(),
+            wm_size: None,
             pending: false,
         }
     }
@@ -324,8 +335,21 @@ pub struct History {
     gaps: Vec<u64>,
     output_link: Option<String>,
     input_ids: HashSet<String>,
+    /// Identifiers of `^smem`/`^epmem` links, and of their `^command` and
+    /// `^result` links, with the module and the part.
+    memory_links: HashMap<String, (&'static str, MemoryPart)>,
     error: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryPart {
+    Link,
+    Command,
+    Result,
+}
+
+/// The most memory events kept for one decision.
+const MAX_MEMORY_EVENTS: usize = 20;
 
 impl History {
     /// A history stored in a new file in `dir`.
@@ -358,6 +382,7 @@ impl History {
             gaps: Vec::new(),
             output_link: None,
             input_ids: HashSet::new(),
+            memory_links: HashMap::new(),
             error,
         }
     }
@@ -469,6 +494,51 @@ impl History {
                 }
             }
             self.input_ids = ids;
+        }
+        self.memory_links.clear();
+        for w in live.values() {
+            self.note_memory_link(w);
+        }
+        // Command and result links come after the link itself.
+        for w in live.values() {
+            self.note_memory_link(w);
+        }
+    }
+
+    /// Notes a WME that makes an `^smem`/`^epmem` link or one of its parts;
+    /// returns the memory event the WME stands for, if any.
+    fn note_memory_link(&mut self, w: &Wme) -> Option<String> {
+        if !is_identifier(&w.value) {
+            if let Some((module, MemoryPart::Result)) = self.memory_links.get(&w.id) {
+                return Some(format!("{module} {} {}", w.attr, w.value));
+            }
+            return None;
+        }
+        match (w.attr.as_str(), self.memory_links.get(&w.id).copied()) {
+            ("smem", None) => {
+                self.memory_links
+                    .insert(w.value.clone(), ("smem", MemoryPart::Link));
+                None
+            }
+            ("epmem", None) => {
+                self.memory_links
+                    .insert(w.value.clone(), ("epmem", MemoryPart::Link));
+                None
+            }
+            ("command", Some((m, MemoryPart::Link))) => {
+                self.memory_links
+                    .insert(w.value.clone(), (m, MemoryPart::Command));
+                None
+            }
+            ("result", Some((m, MemoryPart::Link))) => {
+                self.memory_links
+                    .insert(w.value.clone(), (m, MemoryPart::Result));
+                None
+            }
+            (attr, Some((m, MemoryPart::Command | MemoryPart::Result))) => {
+                Some(format!("{m} {attr}"))
+            }
+            _ => None,
         }
     }
 
@@ -610,11 +680,21 @@ impl History {
         if self.input_ids.contains(&wme.id) {
             seen.push(Observed::Input(wme.clone()));
         }
+        if added
+            && let Some(event) = self.note_memory_link(&wme)
+            && let Some(rec) = self.decisions.last_mut()
+            && rec.memory.len() < MAX_MEMORY_EVENTS
+        {
+            rec.memory.push(event);
+        }
         if let Some(live) = &mut self.live {
             if added {
                 live.insert(wme.timetag, wme.clone());
             } else {
                 live.remove(&wme.timetag);
+            }
+            if let Some(rec) = self.decisions.last_mut() {
+                rec.wm_size = Some(live.len() as u64);
             }
         }
         seen.push(if added {

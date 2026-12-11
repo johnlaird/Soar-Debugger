@@ -21,6 +21,10 @@ export interface DecisionRecord {
   outputs?: string[];
   errors?: string[];
   hits?: number[];
+  /** Semantic and episodic memory activity, like `smem query` (stage 5). */
+  memory?: string[];
+  /** Working-memory size at the end of the decision, once known. */
+  wmSize?: number;
 }
 
 export interface HistoryView {

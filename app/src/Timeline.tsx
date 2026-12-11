@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CoreClient } from "./protocol";
 import { spans, type DecisionRecord, type HistoryView } from "./history";
+import { memoryKind } from "./memories";
 
 const SPANS = [50, 200, 1000, 5000];
 const LANE = 22;
@@ -11,7 +12,8 @@ const MAX_LANES = 6;
 /**
  * The decision timeline (design, Figure 5): one column per decision, lanes
  * for each goal-stack depth with operators and impasse substates as bars,
- * an output lane with output commands and errors, and a density lane of
+ * an output lane with output commands and errors, a memory lane with
+ * semantic and episodic memory commands and results, and a density lane of
  * firings per decision. Clicking a decision looks back at it.
  */
 export function Timeline({
@@ -87,7 +89,10 @@ export function Timeline({
   const deepest = Math.min(MAX_LANES, Math.max(1, ...bars.map((b) => b.depth)));
   const lanes = Array.from({ length: deepest }, (_, i) => i + 1);
   const outputY = AXIS + deepest * LANE;
-  const firingsY = outputY + LANE;
+  // A memory lane (stage 5) when semantic or episodic memory was used.
+  const hasMemory = records.some((r) => (r.memory ?? []).length > 0);
+  const memoryY = outputY + LANE;
+  const firingsY = memoryY + (hasMemory ? LANE : 0);
   const height = firingsY + LANE + 4;
   const plotW = width - LABEL_W - 8;
   const n = Math.max(1, (view?.to ?? 0) - (view?.from ?? 0) + 1);
@@ -172,6 +177,11 @@ export function Timeline({
             <text x={4} y={outputY + 15} className="lane-label">
               output
             </text>
+            {hasMemory && (
+              <text x={4} y={memoryY + 15} className="lane-label">
+                memory
+              </text>
+            )}
             <text x={4} y={firingsY + 15} className="lane-label">
               firings
             </text>
@@ -214,6 +224,16 @@ export function Timeline({
                     <path d={diamond(cx, outputY + LANE / 2, 5)} className="error-mark">
                       <title>{`${r.decision}: ${r.errors!.join(" · ")}`}</title>
                     </path>
+                  )}
+                  {(r.memory ?? []).length > 0 && (
+                    <circle
+                      cx={cx}
+                      cy={memoryY + LANE / 2}
+                      r={4}
+                      className={`memory-mark ${memoryKind(r.memory!)}`}
+                    >
+                      <title>{`${r.decision}: ${r.memory!.join(", ")}`}</title>
+                    </circle>
                   )}
                   {r.firings > 0 && (
                     <rect
@@ -274,3 +294,4 @@ export function tickValues(from: number, to: number, most: number): number[] {
   for (let t = Math.ceil(from / step) * step; t <= to; t += step) out.push(t);
   return out;
 }
+

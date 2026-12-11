@@ -19,11 +19,14 @@
 //! - [`history`]: the decision history, an on-disk event store from which
 //!   earlier decisions' working memory and goal stack are rebuilt.
 //! - [`breakpoints`]: conditional breakpoints, tested as the trace arrives.
+//! - [`memories`]: semantic and episodic memory, RL values, chunk
+//!   explanations, statistics and run summaries (stage 5).
 
 pub mod adapter;
 pub mod breakpoints;
 pub mod history;
 pub mod launch;
+pub mod memories;
 pub mod protocol;
 pub mod rules;
 pub mod session;

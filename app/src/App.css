@@ -886,7 +886,8 @@ a.id.selected,
   display: none !important;
 }
 
-.window.layout-rules {
+.window.layout-rules,
+.window.layout-memories {
   grid-template-columns: 1fr;
   grid-template-rows: auto 1fr;
   grid-template-areas:
@@ -1399,4 +1400,297 @@ label.check {
 
 .muted.small {
   font-size: 11px;
+}
+
+/* ---- Stage 5: memories layout ---- */
+
+.timeline-plot .memory-mark {
+  fill: #8250df;
+}
+
+.timeline-plot .memory-mark.epmem {
+  fill: #bc4c00;
+}
+
+.timeline-plot .memory-mark.both {
+  fill: #0598bc;
+}
+
+.memories-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 210px 1fr;
+  gap: 1px;
+}
+
+.memory-tabs {
+  background: #fff;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.memory-tabs button {
+  text-align: left;
+}
+
+.memory-tabs button[aria-selected="true"] {
+  background: #ddf4ff;
+  border-color: #54aeff;
+  color: #0969da;
+}
+
+.memory-panel {
+  background: #fff;
+  overflow: auto;
+  min-height: 0;
+  padding: 10px 14px;
+}
+
+.memory-panel h3 {
+  margin: 12px 0 6px;
+}
+
+.memory-panel h4 {
+  margin: 4px 0;
+  font-size: 12px;
+  color: #59636e;
+}
+
+.small {
+  font-size: 12px;
+}
+
+.module-off {
+  background: #fff8c5;
+  border: 1px solid #d4a72c;
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin: 0 0 8px;
+}
+
+.query-box {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.query-box input {
+  flex: 1;
+  max-width: 480px;
+  padding: 3px 6px;
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+  font-family: var(--mono);
+}
+
+.memory-link {
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+}
+
+.link-parts,
+.cue-and-episode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.link-parts pre,
+pre.episode,
+pre.explain-text {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
+pre.explain-text {
+  white-space: pre;
+  overflow-x: auto;
+  background: #f6f8fa;
+  padding: 6px;
+}
+
+.lti-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  white-space: pre;
+  line-height: var(--row);
+}
+
+.lti-row .twisty {
+  display: inline-block;
+  width: 16px;
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+.lti-row .id {
+  color: #0550ae;
+}
+
+.lti-row .attr {
+  color: #6639ba;
+}
+
+.episode-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.episode-bar input {
+  width: 80px;
+}
+
+.line-chart {
+  width: 100%;
+  max-width: 760px;
+  display: block;
+}
+
+.line-chart .axis {
+  stroke: #8c959f;
+}
+
+.line-chart .tick {
+  font-size: 10px;
+  fill: #59636e;
+}
+
+.data-table {
+  border-collapse: collapse;
+  margin: 8px 0;
+}
+
+.data-table th,
+.data-table td {
+  padding: 2px 8px;
+  border-bottom: 1px solid #eaeef2;
+  text-align: left;
+}
+
+.data-table .num,
+.bars .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table tr.differs td {
+  background: #fff8c5;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-left: 4px;
+}
+
+.chunking {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 14px;
+}
+
+.chunk-list .check {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+ul.plain {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: #0969da;
+  text-align: left;
+}
+
+button.link.current {
+  font-weight: 600;
+}
+
+.explanation details {
+  margin: 6px 0;
+}
+
+.explanation summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.stat-card {
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.stat-value {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-label {
+  font-size: 12px;
+  color: #59636e;
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.bars {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.bars td {
+  padding: 1px 4px;
+}
+
+.bar-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar-cell {
+  width: 50%;
+}
+
+.bar-fill {
+  display: block;
+  height: 10px;
+  background: #54aeff;
+  border-radius: 2px;
+  min-width: 1px;
+}
+
+.explanation,
+.cue-and-episode > div {
+  min-width: 0;
 }

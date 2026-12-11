@@ -49,7 +49,10 @@
 //! own, so `pause` and other requests are served while the kernel runs.
 
 mod history_requests;
+mod memory_requests;
 mod rule_requests;
+
+pub use memory_requests::default_summaries_dir;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -171,6 +174,17 @@ struct AgentThread {
     /// Set when a command may have changed working memory since the last
     /// keyframe, so one is taken before the next run.
     wm_dirty: bool,
+    /// The result text of the last run, and whether it was an error.
+    last_run: Option<(String, bool)>,
+    /// RL values sampled at stops (stage 5).
+    rl_series: Vec<RlSample>,
+}
+
+/// RL rule values at a decision.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+struct RlSample {
+    decision: u64,
+    values: Vec<(String, f64)>,
 }
 
 impl AgentThread {
@@ -217,6 +231,9 @@ struct State {
     /// Hits since the run started, and whether a stop was asked for.
     hits: Vec<Hit>,
     stopping: bool,
+    /// Set once a client asks for RL values: they are then sampled at
+    /// every stop.
+    rl_watch: bool,
 }
 
 impl State {
@@ -237,6 +254,8 @@ impl State {
             history: History::new(&history_dir, name),
             user_trace: None,
             wm_dirty: false,
+            last_run: None,
+            rl_series: Vec::new(),
         });
         self.threads.last_mut().expect("just pushed")
     }
@@ -888,6 +907,7 @@ impl Session {
             other => self
                 .rule_request(req)
                 .or_else(|| self.history_request(req))
+                .or_else(|| self.memory_request(req))
                 .unwrap_or_else(|| Err(format!("unsupported request: {other}"))),
         }
     }
@@ -984,6 +1004,8 @@ impl Session {
                 thread.history = History::new(&dir, agent);
                 thread.snapshot = None;
                 thread.previous = None;
+                thread.rl_series.clear();
+                thread.last_run = None;
             }
             if recording {
                 let _ = self.shared.refresh_state(agent);
@@ -995,6 +1017,17 @@ impl Session {
                 .unwrap()
                 .thread_by_name(agent)
                 .wm_dirty = true;
+        }
+        if is_run && let Ok(out) = &result {
+            let text = out.text.trim();
+            if !text.is_empty() {
+                self.shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .thread_by_name(agent)
+                    .last_run = Some((text.to_owned(), out.is_error));
+            }
         }
         if record {
             let item = match &result {
@@ -1446,6 +1479,10 @@ impl Shared {
                 }
             }
         }
+        if self.state.lock().unwrap().rl_watch {
+            let names: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
+            self.sample_rl(&names);
+        }
         self.flush_trace_events();
         let first = agents.first().map_or(1, |a| a.0);
         let hits = std::mem::take(&mut self.state.lock().unwrap().hits);
@@ -1840,6 +1877,35 @@ mod tests {
         assert!(vars.iter().any(|v| v["value"] == "O1 +"));
         let support = h.ok("soar/wmeSupport", json!({"id": "S1"}));
         assert_eq!(support["support"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn modules_stats_and_run_summaries() {
+        let mut h = Harness::new();
+        h.ok("soar/run", json!({"unit": "decision", "count": 3}));
+        h.wait_event("stopped");
+        let m = h.ok("soar/modules", json!({}));
+        assert_eq!(m["smem"]["available"], true);
+        assert_eq!(m["smem"]["enabled"], false);
+        assert_eq!(m["epmem"]["available"], false);
+        assert_eq!(m["rl"]["available"], false);
+        assert_eq!(m["chunking"]["available"], false);
+
+        let s = h.ok("soar/stats", json!({}));
+        assert_eq!(s["stats"]["decisions"], 3);
+        assert_eq!(s["stats"]["wmCurrent"], 7);
+        assert_eq!(s["topRules"][0][0], "fake*propose*wait");
+
+        let dir = std::env::temp_dir().join(format!("soar-summaries-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let saved = h.ok(
+            "soar/saveRunSummary",
+            json!({"label": "v1", "directory": dir}),
+        );
+        assert_eq!(saved["summary"]["label"], "v1");
+        let list = h.ok("soar/runSummaries", json!({"directory": dir}));
+        assert_eq!(list["summaries"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

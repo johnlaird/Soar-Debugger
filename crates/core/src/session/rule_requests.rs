@@ -62,7 +62,7 @@ impl Session {
     }
 
     /// Runs a command and fails with its text if the kernel reports an error.
-    fn checked(&self, agent: &str, command: &str) -> Result<String, String> {
+    pub(super) fn checked(&self, agent: &str, command: &str) -> Result<String, String> {
         let out = self
             .adapter()?
             .execute(agent, command)
