@@ -524,6 +524,15 @@ fn memories_and_learning_over_sml() {
         "rl --set learning on",
         "chunk always",
         &format!("source {agent}"),
+        // What soar/modules runs, logged one at a time.
+        "smem",
+        "smem --stats nodes",
+        "smem --stats queries",
+        "epmem --get learning",
+        "epmem --stats time",
+        "rl --get learning",
+        "chunk",
+        "explain all",
     ] {
         let out = c.request("evaluate", json!({"expression": command}));
         eprintln!("{command}: {out:?}");

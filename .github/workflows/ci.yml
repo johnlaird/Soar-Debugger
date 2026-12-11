@@ -107,7 +107,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: soar/out
-          key: soar-${{ runner.os }}-${{ env.SOAR_REF }}-cli
+          key: soar-${{ runner.os }}-${{ env.SOAR_REF }}-cli-2
 
       - name: Build Soar
         if: steps.soar-cache.outputs.cache-hit != 'true'
