@@ -237,7 +237,7 @@ function SemanticMemory({ client, threadId, version }: { client: CoreClient; thr
         </span>
       </h3>
       {error && <p className="error">{error}</p>}
-      {all && all.total === 0 && <p className="muted">Semantic memory is empty.</p>}
+      {all && all.total === 0 && <p className="muted">{all.messages.join(" ") || "Semantic memory is empty."}</p>}
       <div className="lti-tree" role="tree" aria-label="Long-term identifiers">
         {roots.map((n) => (
           <LtiTree key={n.id} node={n} byId={byId} depth={0} seen={[]} />

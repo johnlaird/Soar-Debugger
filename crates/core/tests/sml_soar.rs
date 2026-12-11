@@ -524,15 +524,6 @@ fn memories_and_learning_over_sml() {
         "rl --set learning on",
         "chunk always",
         &format!("source {agent}"),
-        // What soar/modules runs, logged one at a time.
-        "smem",
-        "smem --stats nodes",
-        "smem --stats queries",
-        "epmem --get learning",
-        "epmem --stats time",
-        "rl --get learning",
-        "chunk",
-        "explain all",
     ] {
         let out = c.request("evaluate", json!({"expression": command}));
         eprintln!("{command}: {out:?}");
@@ -547,7 +538,8 @@ fn memories_and_learning_over_sml() {
     assert_eq!(m["chunking"]["mode"], "always");
     assert_eq!(m["chunking"]["explainAll"], false);
     assert_eq!(m["smem"]["stats"][0][0], "Nodes", "{m}");
-    assert_eq!(m["epmem"]["stats"][0][0], "Time", "{m}");
+    // Before a run, nothing opens the memories' databases.
+    assert_eq!(c.ok("soar/smem", json!({}))["total"], 0);
     c.ok("soar/setExplainAll", json!({"enabled": true}));
     // Start sampling RL values.
     let rl = c.ok("soar/rl", json!({}));
@@ -584,6 +576,9 @@ fn memories_and_learning_over_sml() {
         "{smem}"
     );
 
+    let m = c.ok("soar/modules", json!({}));
+    assert_eq!(m["epmem"]["stats"][0][0], "Time", "{m}");
+    assert!(m["smem"]["stats"].as_array().unwrap().len() > 2, "{m}");
     let ep = c.ok("soar/epmem", json!({"episode": 1}));
     assert!(ep["episodes"].as_u64().unwrap() >= 5, "{ep}");
     assert!(!ep["nodes"].as_array().unwrap().is_empty(), "{ep}");

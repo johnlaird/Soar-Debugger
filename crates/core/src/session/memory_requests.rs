@@ -28,10 +28,8 @@ use crate::protocol::Request;
 use crate::rules::parse_firing_counts;
 use crate::state::Wme;
 
-/// Semantic memory statistics shown, with their labels.
+/// Semantic memory statistics shown beside the summary's nodes and edges.
 const SMEM_STATS: &[(&str, &str)] = &[
-    ("nodes", "Nodes"),
-    ("edges", "Edges"),
     ("queries", "Queries"),
     ("retrieves", "Retrieves"),
     ("stores", "Stores"),
@@ -80,17 +78,33 @@ impl Session {
         Ok((!out.is_error).then_some(out.text))
     }
 
+    /// Whether the agent has run a decision. Before that, semantic and
+    /// episodic memory may not have opened their databases, and a command
+    /// that opens one from the debugger's connection (`smem --stats`,
+    /// `print @`, `smem --query`, `epmem --stats`, `epmem --print`) can crash
+    /// a Soar 9.6.5 kernel (seen on GitHub's Ubuntu 24.04 runners).
+    fn has_run(&self, agent: &str) -> Result<bool, String> {
+        Ok(self
+            .adapter()?
+            .decision_count(agent)
+            .map_err(|e| e.to_string())?
+            > 0)
+    }
+
     fn modules(&self, req: &Request) -> Outcome {
         let (_, agent) = self.agent_arg(req)?;
+        let has_run = self.has_run(&agent)?;
         let smem = match self.try_command(&agent, "smem")? {
             Some(text) => {
                 let rows = parse_table(&text);
                 let enabled = table_value(&rows, "Enabled") == Some("on");
-                let stats = if enabled {
-                    self.module_stats(&agent, "smem", SMEM_STATS)?
-                } else {
-                    Vec::new()
-                };
+                let mut stats: Vec<(String, String)> = ["Nodes", "Edges"]
+                    .iter()
+                    .filter_map(|l| table_value(&rows, l).map(|v| ((*l).to_owned(), v.to_owned())))
+                    .collect();
+                if enabled && has_run {
+                    stats.extend(self.module_stats(&agent, "smem", SMEM_STATS)?);
+                }
                 json!({ "available": true, "enabled": enabled, "summary": rows, "stats": stats })
             }
             None => json!({ "available": false }),
@@ -98,7 +112,11 @@ impl Session {
         let epmem = match self.try_command(&agent, "epmem --get learning")? {
             Some(text) => {
                 let enabled = text.trim().ends_with("on");
-                let stats = self.module_stats(&agent, "epmem", EPMEM_STATS)?;
+                let stats = if has_run {
+                    self.module_stats(&agent, "epmem", EPMEM_STATS)?
+                } else {
+                    Vec::new()
+                };
                 // Time is the number the next episode will get.
                 let episodes = table_value(&stats, "Time")
                     .and_then(|t| t.parse::<u64>().ok())
@@ -205,6 +223,15 @@ impl Session {
     fn smem(&self, req: &Request) -> Outcome {
         let (id, agent) = self.agent_arg(req)?;
         let args = &req.arguments;
+        if !self.has_run(&agent)? {
+            return Ok(json!({
+                "command": "",
+                "nodes": [],
+                "total": 0,
+                "messages": ["Semantic memory opens its database when the agent first runs: run a decision to browse it."],
+                "links": self.memory_links(id, "smem"),
+            }));
+        }
         let max = args
             .get("max")
             .and_then(Value::as_u64)
@@ -249,6 +276,14 @@ impl Session {
 
     fn epmem(&self, req: &Request) -> Outcome {
         let (id, agent) = self.agent_arg(req)?;
+        if !self.has_run(&agent)? {
+            return Ok(json!({
+                "episodes": 0,
+                "episode": null,
+                "nodes": null,
+                "links": self.memory_links(id, "epmem"),
+            }));
+        }
         let episodes = self
             .try_command(&agent, "epmem --stats time")?
             .and_then(|t| {
