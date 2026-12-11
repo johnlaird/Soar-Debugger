@@ -13,6 +13,13 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 roxmltree = "0.21"
+# Soar-Lite, linked in for stepping back (stage 6). The repository is
+# private: CI reads it with the SOAR_LITE_TOKEN secret.
+soar-core = { git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "9fb208414b5644742d61eee70c04a4edc7a5e3eb", optional = true }
+
+[features]
+default = ["soar-lite"]
+soar-lite = ["dep:soar-core"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socket2 = { version = "0.6", features = ["all"] }

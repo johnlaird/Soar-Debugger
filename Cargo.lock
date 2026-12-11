@@ -2718,6 +2718,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "soar-core"
+version = "0.1.0"
+source = "git+https://github.com/johnlaird/Soar-Lite-Rust?rev=9fb208414b5644742d61eee70c04a4edc7a5e3eb#9fb208414b5644742d61eee70c04a4edc7a5e3eb"
+
+[[package]]
 name = "soar-debugger-app"
 version = "0.1.0"
 dependencies = [
@@ -2734,6 +2739,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "soar-core",
  "socket2",
  "thiserror 2.0.21",
 ]

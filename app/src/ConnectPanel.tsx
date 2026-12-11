@@ -21,7 +21,8 @@ function load(): ConnectSettings {
 
 export type ConnectRequest =
   | { command: "attach"; args: { host: string; port: number } | { kernel: "fake" } }
-  | { command: "launch"; args: { soarPath: string; source?: string } };
+  | { command: "launch"; args: { soarPath: string; source?: string } }
+  | { command: "launch"; args: { kernel: "soar-lite"; source?: string } };
 
 interface Props {
   busy: boolean;
@@ -32,7 +33,8 @@ interface Props {
 /**
  * Shown until the debugger is attached: attach to a kernel that listens for
  * SML connections (an environment, or the Java debugger's kernel), start a
- * kernel with Soar's `soar` program, or try the debugger on a fake kernel.
+ * kernel with Soar's `soar` program, run Soar-Lite inside the debugger (which
+ * can step back), or try the debugger on a fake kernel.
  */
 export function ConnectPanel({ busy, error, onConnect }: Props) {
   const [s, setS] = useState<ConnectSettings>(load);
@@ -49,6 +51,11 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
   const attach = (e: FormEvent) => {
     e.preventDefault();
     onConnect({ command: "attach", args: { host: s.host.trim(), port: Number(s.port) } });
+  };
+  const embed = (e: FormEvent) => {
+    e.preventDefault();
+    const source = s.source.trim();
+    onConnect({ command: "launch", args: { kernel: "soar-lite", ...(source ? { source } : {}) } });
   };
   const launch = (e: FormEvent) => {
     e.preventDefault();
@@ -98,6 +105,24 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
         </label>
         <button type="submit" disabled={busy}>
           Start
+        </button>
+      </form>
+      <form onSubmit={embed} className="card">
+        <h2>Run Soar-Lite inside the debugger</h2>
+        <p className="muted">
+          Soar-Lite runs in the debugger itself and keeps snapshots, so you can step back to an earlier decision and
+          continue from there.
+        </p>
+        <label>
+          Source file (optional)
+          <input
+            value={s.source}
+            placeholder="/path/to/agent.soar"
+            onChange={(e) => update({ source: e.target.value })}
+          />
+        </label>
+        <button type="submit" disabled={busy}>
+          Start Soar-Lite
         </button>
       </form>
       <div className="card">

@@ -30,6 +30,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
+      # The core links Soar-Lite (stage 6) from its private repository;
+      # cargo fetches it with git, through this token (read access to
+      # johnlaird/Soar-Lite-Rust).
+      - name: Let cargo read Soar-Lite
+        shell: bash
+        env:
+          SOAR_LITE_TOKEN: ${{ secrets.SOAR_LITE_TOKEN }}
+        run: |
+          if [ -z "$SOAR_LITE_TOKEN" ]; then
+            echo "::error::Add the SOAR_LITE_TOKEN secret: a token with read access to johnlaird/Soar-Lite-Rust"
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${SOAR_LITE_TOKEN}@github.com/johnlaird/Soar-Lite-Rust".insteadOf "https://github.com/johnlaird/Soar-Lite-Rust"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -118,6 +132,20 @@ jobs:
           sudo apt-get install -y libsqlite3-dev ninja-build
           cmake -S soar -B soar-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCLI=ON
           cmake --build soar-build
+
+      # The core links Soar-Lite (stage 6) from its private repository;
+      # cargo fetches it with git, through this token (read access to
+      # johnlaird/Soar-Lite-Rust).
+      - name: Let cargo read Soar-Lite
+        shell: bash
+        env:
+          SOAR_LITE_TOKEN: ${{ secrets.SOAR_LITE_TOKEN }}
+        run: |
+          if [ -z "$SOAR_LITE_TOKEN" ]; then
+            echo "::error::Add the SOAR_LITE_TOKEN secret: a token with read access to johnlaird/Soar-Lite-Rust"
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${SOAR_LITE_TOKEN}@github.com/johnlaird/Soar-Lite-Rust".insteadOf "https://github.com/johnlaird/Soar-Lite-Rust"
 
       - uses: dtolnay/rust-toolchain@stable
 

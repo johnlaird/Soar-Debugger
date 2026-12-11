@@ -20,6 +20,8 @@ import type { DecisionRecord, Hit } from "./history";
 
 interface Connected {
   kernel: string;
+  /** The kernel can restore earlier decisions (embedded Soar-Lite, stage 6). */
+  stepBack?: boolean;
 }
 
 // The main window's five regions, from docs/design (Figure 1): the toolbar,
@@ -72,6 +74,8 @@ export function App({ transport }: { transport: Transport }) {
   }, []);
 
   const client = useMemo(() => new CoreClient(transport), [transport]);
+  // The capabilities event can come before the launch request's answer.
+  const stepBackRef = useRef(false);
 
   // Commands run one at a time, in the order typed.
   const chain = useRef<Promise<void>>(Promise.resolve());
@@ -146,6 +150,14 @@ export function App({ transport }: { transport: Transport }) {
         case "output":
           setNotice(String(body.output ?? "").trim());
           break;
+        case "capabilities": {
+          const caps = body.capabilities as { supportsStepBack?: boolean } | undefined;
+          if (caps?.supportsStepBack) {
+            stepBackRef.current = true;
+            setConnected((c) => (c ? { ...c, stepBack: true } : c));
+          }
+          break;
+        }
       }
     });
   }, [client, bump, bumpState, refreshThreads, flushQueue]);
@@ -155,7 +167,7 @@ export function App({ transport }: { transport: Transport }) {
   useEffect(() => {
     let cancelled = false;
     client
-      .request<{ soar?: { coreVersion?: string; kernel?: string | null } }>("initialize", {
+      .request<{ supportsStepBack?: boolean; soar?: { coreVersion?: string; kernel?: string | null } }>("initialize", {
         adapterID: "soar",
         clientID: "soar-debugger",
       })
@@ -163,7 +175,7 @@ export function App({ transport }: { transport: Transport }) {
         if (cancelled) return;
         setCoreVersion(r.soar?.coreVersion ?? "?");
         if (r.soar?.kernel) {
-          setConnected({ kernel: r.soar.kernel });
+          setConnected({ kernel: r.soar.kernel, stepBack: r.supportsStepBack === true });
           void refreshThreads();
         }
       })
@@ -207,9 +219,10 @@ export function App({ transport }: { transport: Transport }) {
   const connect = async ({ command, args }: ConnectRequest) => {
     setConnecting(true);
     setConnectError(null);
+    stepBackRef.current = false;
     try {
       const r = await client.request<{ soar: { kernel: string; threads: ThreadInfo[] } }>(command, args);
-      setConnected({ kernel: r.soar.kernel });
+      setConnected({ kernel: r.soar.kernel, stepBack: stepBackRef.current });
       setThreads(r.soar.threads);
       setCurrent(r.soar.threads[0]?.id ?? null);
       setDecisions({});
@@ -293,6 +306,11 @@ export function App({ transport }: { transport: Transport }) {
     setViewing(null);
     void run("soar/rerunTo", { decision: d });
   };
+  const canStepBack = connected.stepBack === true;
+  const restoreTo = (d: number) => {
+    setViewing(null);
+    void run("soar/restoreTo", { decision: d });
+  };
 
   const noticeBox = notice && (
     <div className="notice" role="note">
@@ -353,6 +371,26 @@ export function App({ transport }: { transport: Transport }) {
           )}
         </nav>
         <div className="run-controls" role="group" aria-label="Run controls">
+          {canStepBack && (
+            <>
+              <button
+                type="button"
+                disabled={running || !decision}
+                onClick={() => void run("reverseContinue")}
+                title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
+              >
+                ◀◀ Back
+              </button>
+              <button
+                type="button"
+                disabled={running || !decision}
+                onClick={() => void run("stepBack")}
+                title="Put the agent back one decision; running on continues from there"
+              >
+                ◀ Step back
+              </button>
+            </>
+          )}
           <button type="button" disabled={running} onClick={() => void run("stepIn")} title="Run one phase">
             Step phase
           </button>
@@ -445,14 +483,25 @@ export function App({ transport }: { transport: Transport }) {
             <button type="button" className="primary" onClick={() => setViewing(null)}>
               Return to now
             </button>
-            <button
-              type="button"
-              disabled={running}
-              title="init-soar, then run to this decision: exact only if the environment is deterministic"
-              onClick={() => rerunTo(viewing)}
-            >
-              Re-run to here (init-soar)
-            </button>
+            {canStepBack ? (
+              <button
+                type="button"
+                disabled={running}
+                title="Restore the agent to the end of this decision; running on continues from here"
+                onClick={() => restoreTo(viewing)}
+              >
+                Go back to here
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={running}
+                title="init-soar, then run to this decision: exact only if the environment is deterministic"
+                onClick={() => rerunTo(viewing)}
+              >
+                Re-run to here (init-soar)
+              </button>
+            )}
           </div>
         )}
         {current !== null && agent ? (
