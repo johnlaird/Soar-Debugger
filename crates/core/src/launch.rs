@@ -21,15 +21,32 @@ pub struct LaunchedKernel {
 }
 
 impl LaunchedKernel {
-    /// Starts `soar -l -p port`. `soar_path` may name the program itself or
-    /// a Soar install folder (the program is then looked for in it, its
-    /// `bin` and its `out` folder). (on a free port if none is given) and waits
-    /// until the kernel accepts connections.
+    /// Starts `soar -l -p port` (on a free port if none is given) and waits
+    /// until the kernel accepts connections. `soar_path` may name the
+    /// program itself or a Soar install folder (the program is then looked
+    /// for in it, its `bin` and its `out` folder).
+    ///
+    /// A free port can be taken by another program before the kernel binds
+    /// it (then the kernel exits); with no port given, the debugger tries
+    /// again on another port.
     pub fn start(soar_path: &str, port: Option<u16>) -> Result<LaunchedKernel, AdapterError> {
-        let port = match port {
-            Some(p) => p,
-            None => free_port()?,
-        };
+        if let Some(port) = port {
+            return Self::start_on(soar_path, port).map_err(|(e, _)| e);
+        }
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match Self::start_on(soar_path, free_port()?) {
+                Ok(k) => return Ok(k),
+                Err((_, true)) if attempts < 3 => continue,
+                Err((e, _)) => return Err(e),
+            }
+        }
+    }
+
+    /// Starts the kernel on `port`. An error says whether the kernel exited
+    /// after starting (which a busy port causes).
+    fn start_on(soar_path: &str, port: u16) -> Result<LaunchedKernel, (AdapterError, bool)> {
         let program = resolve_program(soar_path);
         let mut child = Command::new(&program)
             .arg("-l")
@@ -39,7 +56,12 @@ impl LaunchedKernel {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| AdapterError::Connect(format!("could not start {soar_path}: {e}")))?;
+            .map_err(|e| {
+                (
+                    AdapterError::Connect(format!("could not start {soar_path}: {e}")),
+                    false,
+                )
+            })?;
         let stdin = child.stdin.take();
         let mut launched = LaunchedKernel {
             child,
@@ -49,9 +71,10 @@ impl LaunchedKernel {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if !launched.is_running() {
-                return Err(AdapterError::Connect(format!(
-                    "{soar_path} exited at startup"
-                )));
+                return Err((
+                    AdapterError::Connect(format!("{soar_path} exited at startup")),
+                    true,
+                ));
             }
             // A probe connection is harmless: the kernel drops it when it
             // closes. The port is in the ephemeral range, so before the
@@ -60,12 +83,24 @@ impl LaunchedKernel {
             if let Ok(probe) = TcpStream::connect(("127.0.0.1", port))
                 && probe.local_addr().ok() != probe.peer_addr().ok()
             {
+                // The probe may have reached another kernel that holds the
+                // port, while this one fails to bind it and exits.
+                std::thread::sleep(Duration::from_millis(200));
+                if !launched.is_running() {
+                    return Err((
+                        AdapterError::Connect(format!("{soar_path} exited at startup")),
+                        true,
+                    ));
+                }
                 return Ok(launched);
             }
             if Instant::now() > deadline {
-                return Err(AdapterError::Connect(format!(
-                    "{soar_path} did not start listening on port {port}"
-                )));
+                return Err((
+                    AdapterError::Connect(format!(
+                        "{soar_path} did not start listening on port {port}"
+                    )),
+                    false,
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -100,7 +135,20 @@ pub fn resolve_program(soar_path: &str) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// A port that is free now, below the range the system hands out for
+/// outgoing connections (which could take it before the kernel binds it).
 fn free_port() -> Result<u16, AdapterError> {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0)
+        ^ std::process::id().wrapping_mul(2_654_435_761);
+    for i in 0..50u32 {
+        let port = 20_000 + (seed.wrapping_add(i.wrapping_mul(7919)) % 12_000) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
     TcpListener::bind(("127.0.0.1", 0))
         .and_then(|l| l.local_addr())
         .map(|a| a.port())
