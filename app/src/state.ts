@@ -28,6 +28,8 @@ export interface WmView {
   wmes: Wme[];
   added: number[];
   removed: Wme[];
+  /** Rebuilt from the history for an earlier decision. */
+  lookingBack?: boolean;
 }
 
 export interface Preference {

@@ -16,10 +16,13 @@
 //! - [`session`]: one client's session, which turns protocol requests into
 //!   adapter calls and kernel events into protocol events.
 //!
-//! The on-disk event store, breakpoints and timeline arrive in later stages;
-//! see `docs/design/design-proposal.md`.
+//! - [`history`]: the decision history, an on-disk event store from which
+//!   earlier decisions' working memory and goal stack are rebuilt.
+//! - [`breakpoints`]: conditional breakpoints, tested as the trace arrives.
 
 pub mod adapter;
+pub mod breakpoints;
+pub mod history;
 pub mod launch;
 pub mod protocol;
 pub mod rules;

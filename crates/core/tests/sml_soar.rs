@@ -403,3 +403,106 @@ fn rule_source(c: &mut Client, name: &str) -> String {
     let rule = c.ok("soar/rule", json!({"name": name}));
     rule["source"].as_str().unwrap().to_owned()
 }
+
+/// Stage 4 over SML: the history matches the kernel at each stop, earlier
+/// decisions are rebuilt, and conditional breakpoints stop runs.
+#[test]
+fn history_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/agents/water-jug-lookahead.soar"
+    );
+    let mut c = Client::new();
+    c.ok("initialize", json!({"adapterID": "soar"}));
+    c.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+
+    // Step a few times, then run: every stop checks the recording.
+    for _ in 0..3 {
+        c.ok("next", json!({}));
+        c.wait_event("stopped", Duration::from_secs(20));
+    }
+    c.ok("soar/run", json!({"unit": "decision", "count": 9}));
+    c.wait_event("stopped", Duration::from_secs(20));
+    let hist = c.ok("soar/history", json!({}));
+    assert_eq!(hist["last"], 12, "{hist}");
+    assert_eq!(
+        hist["gaps"],
+        json!([]),
+        "recording disagreed with the kernel"
+    );
+    let records = hist["records"].as_array().unwrap();
+    let firings: u64 = records.iter().map(|r| r["firings"].as_u64().unwrap()).sum();
+    assert!(firings > 12, "{hist}");
+    // Watch 1: the visible trace has decisions but no firings or WMEs.
+    let all = c.rows(json!({}));
+    assert!(
+        !all.iter()
+            .any(|r| r["kind"] == "firing" || r["kind"] == "wmeAdd")
+    );
+
+    // Decision 5 rebuilt matches what the kernel showed at decision 5.
+    let s = c.ok("soar/state", json!({"decision": 5}));
+    let stack = s["stack"].as_array().unwrap();
+    assert_eq!(stack.len(), 3, "{stack:?}");
+    assert_eq!(stack[1]["impasse"], "operator tie");
+    assert_eq!(stack[2]["impasse"], "operator no-change");
+    let wmes = s["wmes"].as_array().unwrap();
+    assert!(
+        wmes.iter()
+            .any(|w| w["id"] == "S3" && w["attr"] == "superstate" && w["value"] == "S2")
+    );
+    assert!(!s["added"].as_array().unwrap().is_empty());
+    let now = c.ok("soar/state", json!({}));
+    assert_ne!(now["wmes"], s["wmes"]);
+
+    // A rule breakpoint and a WME breakpoint.
+    c.ok(
+        "soar/setBreakpoints",
+        json!({"breakpoints": [{"kind": "rule", "name": "water-jug*apply*pour*"}]}),
+    );
+    c.ok("continue", json!({}));
+    let stopped = c.wait_event("stopped", Duration::from_secs(30));
+    assert_eq!(stopped["reason"], "breakpoint", "{stopped}");
+    assert!(
+        stopped["description"]
+            .as_str()
+            .unwrap()
+            .contains("water-jug*apply*pour"),
+        "{stopped}"
+    );
+    let at = stopped["soar"]["hits"][0]["decision"].as_u64().unwrap();
+    let now = stopped["soar"]["decisions"]["1"].as_u64().unwrap();
+    eprintln!("rule breakpoint hit at {at}, stopped at {now}");
+    assert!(now >= at && now <= at + 2, "hit at {at}, stopped at {now}");
+    let hist = c.ok("soar/history", json!({}));
+    assert_eq!(hist["gaps"], json!([]), "{hist}");
+
+    c.ok("soar/setBreakpoints", json!({"breakpoints": []}));
+    c.ok("disconnect", json!({"terminateDebuggee": true}));
+}
+
+/// How fast a run goes while the history is recorded (decisions, firings
+/// and WME changes traced), and without recording.
+#[test]
+fn recorded_run_speed() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agents/counter.soar");
+    let mut c = Client::new();
+    c.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+    for recording in [true, false] {
+        c.ok("soar/setRecording", json!({"recording": recording}));
+        let start = Instant::now();
+        c.ok("soar/run", json!({"unit": "decision", "count": 200}));
+        c.wait_event("stopped", Duration::from_secs(60));
+        let rate = 200.0 / start.elapsed().as_secs_f64();
+        eprintln!("recording {recording}: {rate:.0} decisions a second");
+    }
+    c.ok("disconnect", json!({}));
+}
