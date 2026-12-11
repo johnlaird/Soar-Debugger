@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#df8a5c"/>
+      <stop offset="1" stop-color="#c4673b"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f74f0"/>
+      <stop offset="1" stop-color="#1546c4"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="976" height="976" rx="200" fill="url(#bg)"/>
+  <rect x="24" y="24" width="976" height="976" rx="200" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="8"/>
+  <path d="M70 512 L960 130 L960 894 Z" fill="#000" fill-opacity="0.18" transform="translate(0 14)"/>
+  <path d="M70 512 L960 130 L960 894 Z" fill="url(#arrow)" stroke="#0d2f8a" stroke-width="10" stroke-linejoin="round"/>
+  <text x="672" y="512" dominant-baseline="central" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="700" font-size="200" textLength="500" lengthAdjust="spacingAndGlyphs" fill="#ffffff">SOAR</text>
+</svg>

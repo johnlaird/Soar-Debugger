@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { pickPath, sourceCommand } from "./files";
 import { CommandButtons } from "./CommandButtons";
+import { AppearanceMenu } from "./AppearanceMenu";
+import { DEFAULT_APPEARANCE, applyAppearance, loadAppearance } from "./appearance";
 import { ConnectPanel, type ConnectRequest } from "./ConnectPanel";
 import { Prompt } from "./Prompt";
 import { TraceView } from "./TraceView";
@@ -32,6 +34,14 @@ interface Connected {
 // (stage 4). The rules layout (stage 3) and the memories layout (stage 5)
 // replace them.
 export function App({ transport }: { transport: Transport }) {
+  const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE);
+  useEffect(() => {
+    void loadAppearance().then((a) => {
+      applyAppearance(a);
+      setAppearance(a);
+    });
+  }, []);
+  const appearanceMenu = <AppearanceMenu value={appearance} onChange={setAppearance} />;
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
   const [coreError, setCoreError] = useState<string | null>(null);
   const [connected, setConnected] = useState<Connected | null>(null);
@@ -290,6 +300,7 @@ export function App({ transport }: { transport: Transport }) {
           <span className="status" role="status">
             {coreError ? `Not connected: ${coreError}` : `Soar debugger · core ${coreVersion ?? "…"}`}
           </span>
+          {appearanceMenu}
         </header>
         <ConnectPanel busy={connecting} error={connectError} onConnect={(r) => void connect(r)} />
       </div>
@@ -453,6 +464,7 @@ export function App({ transport }: { transport: Transport }) {
           <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
           {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
         </span>
+        {appearanceMenu}
         <button type="button" onClick={() => void disconnect()}>
           Disconnect
         </button>

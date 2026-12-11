@@ -65,9 +65,18 @@ The toolbar runs across the top. It has:
 - the **run controls** (section 4);
 - **Source…**, to load a file (section 5);
 - the **decision counter**, a running light and the kernel's name;
+- **Appearance**, to change colours and fonts (below);
 - **Disconnect**.
 
 In the Run layout, the left column holds the goal stack and the task panel; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector and the preferences; the footer holds the breakpoints and the decision timeline.
+
+**Appearance.** The **Appearance** menu (also on the connect panel) sets:
+
+- the **background** colour behind and around the panels: Slate (the default), three light rust tones (Light rust, Pale rust, Terracotta), Sand, Sage, Sky or Lavender; the panels themselves stay white so text keeps its contrast;
+- the **font** for the interface and the **trace font** (a monospaced font for the trace, prompt and rules);
+- the **font size**, from 11 to 20 points; everything scales with it, trace lines included.
+
+Changes apply at once and are saved in the configuration file, `~/.soar-debugger/settings.json` (on Windows, `C:\Users\<you>\.soar-debugger\settings.json`), under `appearance`. **Reset to defaults** goes back to Slate, the system fonts and size 13.
 
 Everything is linked by one selection: clicking an identifier in the trace, the goal stack, the task panel or the inspector selects it everywhere.
 
@@ -234,6 +243,7 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 
 | What | Where |
 | --- | --- |
+| Appearance (background, fonts, font size) | The configuration file, `~/.soar-debugger/settings.json` |
 | Settings, command history, command buttons, breakpoints, the agent file and Soar program | The window's local storage; kept between sessions |
 | Decision history | A file on disk for the session |
 | Run summaries | `~/.soar-debugger/runs` (your home folder) |

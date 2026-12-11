@@ -644,4 +644,21 @@ describe("App", () => {
       expect(sent).toContain("print <s>");
     });
   });
+
+  it("changes and saves the background, fonts and font size", async () => {
+    await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
+    const menu = screen.getByRole("dialog", { name: "Appearance" });
+    fireEvent.click(within(menu).getByRole("button", { name: "Light rust" }));
+    fireEvent.change(within(menu).getByLabelText("Font size"), { target: { value: "16" } });
+    const root = document.documentElement.style;
+    expect(root.getPropertyValue("--canvas")).toBe("#ebcdb9");
+    expect(root.fontSize).toBe("16px");
+    expect(JSON.parse(localStorage.getItem("soar-debugger.appearance")!)).toMatchObject({
+      background: "Light rust",
+      fontSize: 16,
+    });
+    fireEvent.click(within(menu).getByRole("button", { name: "Reset to defaults" }));
+    expect(root.fontSize).toBe("13px");
+  });
 });

@@ -11,7 +11,11 @@ import type {
 } from "./protocol";
 import { tokenize } from "./soarText";
 
-export const ROW_HEIGHT = 18;
+/** The height of one trace line, which follows the chosen font size. */
+export let ROW_HEIGHT = 18;
+export function setRowHeight(h: number) {
+  ROW_HEIGHT = h;
+}
 const OVERSCAN = 60;
 
 /** Kind filters, as the toolbar groups them. */

@@ -23,6 +23,37 @@ async fn dap(message: Message, core: tauri::State<'_, Core>) -> Result<Vec<Messa
         .map_err(|e| e.to_string())
 }
 
+/// The configuration file: `~/.soar-debugger/settings.json`.
+fn settings_path() -> Result<std::path::PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .ok_or("no home folder")?;
+    Ok(std::path::PathBuf::from(home)
+        .join(".soar-debugger")
+        .join("settings.json"))
+}
+
+/// The configuration file's text, if there is one.
+#[tauri::command]
+fn read_settings() -> Result<Option<String>, String> {
+    match std::fs::read_to_string(settings_path()?) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Writes the configuration file and returns its path.
+#[tauri::command]
+fn write_settings(text: String) -> Result<String, String> {
+    let path = settings_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -35,7 +66,7 @@ pub fn run() {
             app.manage(Core(session));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![dap])
+        .invoke_handler(tauri::generate_handler![dap, read_settings, write_settings])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 // Detach, and stop a kernel the debugger launched.
