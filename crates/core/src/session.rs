@@ -41,7 +41,12 @@
 //! traces decisions, firings and WME changes whatever the user's watch
 //! level; the visible trace keeps only what that level shows.
 //!
-//! Events: `initialized`, `continued`, `stopped` (with `soar.decisions` per
+//! Stepping back (stage 6): `launch` with `kernel: "soar-lite"` runs
+//! Soar-Lite in the debugger's process, which can restore earlier
+//! decisions; `stepBack`, `reverseContinue`, `soar/restoreTo` and
+//! `soar/snapshots`; see [`step_back`].
+//!
+//! Events: `initialized`, `capabilities`, `continued`, `stopped` (with `soar.decisions` per
 //! thread), `thread`, `output`, `terminated`, and `soar/traceChanged`
 //! (sent at most every 50 ms per agent while its trace grows).
 //!
@@ -51,6 +56,7 @@
 mod history_requests;
 mod memory_requests;
 mod rule_requests;
+mod step_back;
 
 pub use memory_requests::default_summaries_dir;
 
@@ -426,6 +432,9 @@ impl Session {
                     };
                 self.install(adapter, None).map_err(|e| e.to_string())
             }
+            "launch" if args.get("kernel").and_then(Value::as_str) == Some("soar-lite") => {
+                self.launch_embedded(req)
+            }
             "launch" => {
                 let soar = args
                     .get("soarPath")
@@ -450,20 +459,7 @@ impl Session {
                 let body = self
                     .install(Arc::new(adapter), Some(launched))
                     .map_err(|e| e.to_string())?;
-                let sources: Vec<String> = match args.get("source") {
-                    Some(Value::String(s)) => vec![s.clone()],
-                    Some(Value::Array(a)) => a
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                if let Ok((_, agent)) = self.agent_arg(req) {
-                    for file in sources {
-                        self.run_command(&agent, &format!("source {}", quote(&file)), true)
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
+                self.source_files(req)?;
                 Ok(body)
             }
             "threads" => {
@@ -907,6 +903,7 @@ impl Session {
             other => self
                 .rule_request(req)
                 .or_else(|| self.history_request(req))
+                .or_else(|| self.step_back_request(req))
                 .or_else(|| self.memory_request(req))
                 .unwrap_or_else(|| Err(format!("unsupported request: {other}"))),
         }
@@ -942,6 +939,12 @@ impl Session {
         }
         for agent in &agents {
             self.shared.start_recording(agent);
+        }
+        if info.supports_step_back {
+            self.shared.send_event(
+                "capabilities",
+                json!({ "capabilities": { "supportsStepBack": true } }),
+            );
         }
         let state = self.shared.state.lock().unwrap();
         let threads: Vec<Value> = state
@@ -1630,6 +1633,19 @@ mod tests {
             }
         }
 
+        /// A session with no kernel yet.
+        #[cfg(feature = "soar-lite")]
+        fn empty() -> Self {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink_events = events.clone();
+            let session = Session::new(Arc::new(move |m| sink_events.lock().unwrap().push(m)));
+            Self {
+                session,
+                events,
+                seq: 0,
+            }
+        }
+
         fn request(&mut self, command: &str, arguments: Value) -> Vec<Message> {
             self.seq += 1;
             self.session.handle(Message::Request(Request {
@@ -1967,6 +1983,107 @@ mod tests {
             json!({"name": "fake*apply*wait", "enable": true}),
         );
         assert_eq!(brk["breakpoint"], true);
+    }
+
+    #[cfg(feature = "soar-lite")]
+    #[test]
+    fn embedded_soar_lite_steps_back_and_continues() {
+        let dir = std::env::temp_dir().join(format!("soar-lite-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("count.soar");
+        std::fs::write(
+            &file,
+            r#"
+sp {propose*init (state <s> ^superstate nil -^count) --> (<s> ^operator <o> + =) (<o> ^name init)}
+sp {apply*init (state <s> ^operator.name init) --> (<s> ^count 0)}
+sp {propose*inc (state <s> ^count <c>) --> (<s> ^operator <o> + =) (<o> ^name inc ^n <c>)}
+sp {propose*dec (state <s> ^count <c>) --> (<s> ^operator <o> + =) (<o> ^name dec ^n <c>)}
+sp {apply*inc (state <s> ^operator <o> ^count <c>) (<o> ^name inc) --> (<s> ^count <c> - (+ <c> 1))}
+sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^count <c> - (- <c> 1))}
+"#,
+        )
+        .unwrap();
+        let mut h = Harness::empty();
+        let body = h.ok(
+            "launch",
+            json!({"kernel": "soar-lite", "source": file.to_str().unwrap(), "snapshotEvery": 4}),
+        );
+        assert!(
+            body["soar"]["kernel"]
+                .as_str()
+                .unwrap()
+                .contains("Soar-Lite"),
+            "{body}"
+        );
+        let caps = h.wait_event("capabilities");
+        assert_eq!(caps["capabilities"]["supportsStepBack"], true);
+        let init = h.ok("initialize", json!({"adapterID": "soar"}));
+        assert_eq!(init["supportsStepBack"], true);
+
+        h.ok("soar/run", json!({"unit": "decision", "count": 10}));
+        h.wait_event("stopped");
+        let first = h.ok("soar/history", json!({}));
+        assert_eq!(first["last"], 10, "{first}");
+        let ops = |hist: &Value| -> Vec<String> {
+            hist["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["lines"][0]["name"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+
+        // One decision back.
+        h.ok("stepBack", json!({}));
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["reason"], "step");
+        assert_eq!(stopped["soar"]["decisions"]["1"], 9);
+        let hist = h.ok("soar/history", json!({}));
+        assert_eq!(hist["last"], 9);
+        assert_eq!(hist["gaps"], json!([]), "{hist}");
+        let then = h.ok("soar/state", json!({"decision": 9}));
+        let now = h.ok("soar/state", json!({}));
+        let tags = |v: &Value| -> Vec<u64> {
+            let mut t: Vec<u64> = v["wmes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w["timetag"].as_u64().unwrap())
+                .collect();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(tags(&then), tags(&now));
+
+        // Back to 3, then forward again: the same operators.
+        let r = h.ok("soar/restoreTo", json!({"decision": 3}));
+        assert_eq!(r["decision"], 3);
+        h.wait_event("stopped");
+        h.ok("soar/run", json!({"unit": "decision", "count": 7}));
+        h.wait_event("stopped");
+        let again = h.ok("soar/history", json!({}));
+        assert_eq!(again["gaps"], json!([]), "{again}");
+        assert_eq!(ops(&again), ops(&first));
+        let snaps = h.ok("soar/snapshots", json!({}));
+        assert_eq!(snaps["earliest"], 0, "{snaps}");
+
+        // Back to the latest breakpoint hit.
+        h.ok(
+            "soar/setBreakpoints",
+            json!({"breakpoints": [{"kind": "decision", "decision": 6}]}),
+        );
+        h.ok("soar/restoreTo", json!({"decision": 5}));
+        h.wait_event("stopped");
+        h.ok("soar/run", json!({"unit": "decision", "count": 1}));
+        h.wait_event("stopped");
+        h.ok("soar/run", json!({"unit": "decision", "count": 3}));
+        h.wait_event("stopped");
+        h.ok("reverseContinue", json!({}));
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["soar"]["decisions"]["1"], 6, "{stopped}");
+        let t = h.ok("soar/trace", json!({"view": {"search": "Stepped back"}}));
+        assert!(t["total"].as_u64().unwrap() >= 1, "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

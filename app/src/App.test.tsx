@@ -57,6 +57,17 @@ function fakeCore(): FakeCore {
           return [ok({ soar: { coreVersion: "0.1.0", kernel: null } })];
         case "attach":
           return [ok({ soar: { kernel: "Fake kernel", threads: [{ id: 1, name: "soar1" }] } })];
+        case "launch":
+          // Embedded Soar-Lite announces stepping back before it answers.
+          core.emit("capabilities", { capabilities: { supportsStepBack: true } });
+          return [ok({ soar: { kernel: "Soar-Lite 0.1 (embedded)", threads: [{ id: 1, name: "soar1" }] } })];
+        case "stepBack":
+        case "soar/restoreTo": {
+          decisions = req.command === "stepBack" ? decisions - 1 : (args.decision as number);
+          push("message", `--- Stepped back to decision ${decisions} ---`);
+          setTimeout(() => core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions } } }), 0);
+          return [ok({ decision: decisions })];
+        }
         case "threads":
           return [ok({ threads: [{ id: 1, name: "soar1" }] })];
         case "evaluate": {
@@ -535,6 +546,38 @@ describe("App", () => {
     const sent = core.requests.filter((r) => r.command === "soar/setBreakpoints").pop()!;
     expect((sent.arguments as { breakpoints: { name: string }[] }).breakpoints[0]?.name).toBe("go-to");
     expect(localStorage.getItem("soar-debugger.breakpoints")).toContain("go-to");
+  });
+
+  it("steps back with embedded Soar-Lite, and goes back to a decision from the timeline", async () => {
+    const core = fakeCore();
+    render(<App transport={core} />);
+    fireEvent.change(await screen.findAllByPlaceholderText("/path/to/agent.soar").then((l) => l[1]!), {
+      target: { value: "/agents/count.soar" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Soar-Lite" }));
+    await screen.findByText(/Soar-Lite 0.1 \(embedded\)/);
+    const launch = core.requests.find((r) => r.command === "launch")!;
+    expect(launch.arguments).toEqual({ kernel: "soar-lite", source: "/agents/count.soar" });
+    expect(screen.queryByRole("button", { name: "Re-run to here (init-soar)" })).toBeNull();
+
+    for (const d of [1, 2, 3]) {
+      fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+      await screen.findByText(`Decision ${d}`);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "◀ Step back" }));
+    await screen.findByText("Decision 2");
+
+    const timeline = screen.getByRole("region", { name: "Decision timeline" });
+    await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(2));
+    const svg = timeline.querySelector("svg")!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 100, width: 800, height: 100, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(svg, { clientX: 70 });
+    await screen.findByText(/Looking back at decision 1\./);
+    fireEvent.click(screen.getByRole("button", { name: "Go back to here" }));
+    await screen.findByText("Decision 1");
+    const restore = core.requests.find((r) => r.command === "soar/restoreTo")!;
+    expect((restore.arguments as { decision: number }).decision).toBe(1);
+    await waitFor(() => expect(screen.queryByText(/Looking back/)).toBeNull());
   });
 
   it("shows memories, RL values and statistics, and saves a run summary", async () => {

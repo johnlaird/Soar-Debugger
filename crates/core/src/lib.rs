@@ -5,7 +5,9 @@
 //!
 //! - [`adapter`]: the kernel adapter layer, and a fake kernel for tests.
 //! - [`sml`]: the SML adapter, for Soar 9.6 kernels and Soar-Lite's SML
-//!   server. Stage 6 adds embedded Soar-Lite.
+//!   server.
+//! - [`embedded`]: Soar-Lite linked into the debugger, with snapshots for
+//!   true stepping back (stage 6; the `soar-lite` feature, on by default).
 //! - [`launch`]: starting a Soar kernel for the debugger to attach to.
 //! - [`trace`]: the structured trace: typed records, folding, filters,
 //!   search and export.
@@ -24,6 +26,8 @@
 
 pub mod adapter;
 pub mod breakpoints;
+#[cfg(feature = "soar-lite")]
+pub mod embedded;
 pub mod history;
 pub mod launch;
 pub mod memories;

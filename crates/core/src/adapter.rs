@@ -161,6 +161,21 @@ pub trait KernelAdapter: Send + Sync {
     /// Creates a new agent in the kernel.
     fn create_agent(&self, name: &str) -> Result<(), AdapterError>;
 
+    /// Puts the agent back as it was at the end of decision `decision`, so
+    /// that running on continues from there (stage 6, embedded Soar-Lite).
+    /// Returns the decision reached.
+    fn restore(&self, _agent: &str, _decision: u64) -> Result<u64, AdapterError> {
+        Err(AdapterError::Command(
+            "this kernel cannot step back; launch embedded Soar-Lite for that".to_owned(),
+        ))
+    }
+
+    /// The decisions the agent has snapshots of: restoring to one of them
+    /// needs no replay.
+    fn snapshots(&self, _agent: &str) -> Result<Vec<u64>, AdapterError> {
+        Ok(Vec::new())
+    }
+
     /// Closes the connection. Later calls fail with `Disconnected`.
     fn disconnect(&self);
 }

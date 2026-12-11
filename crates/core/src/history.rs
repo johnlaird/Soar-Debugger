@@ -267,6 +267,10 @@ pub struct DecisionRecord {
     /// Started by its input phase; its decision line has not come yet.
     #[serde(skip)]
     pub pending: bool,
+    /// Where the decision ends in the store, when that is not where the
+    /// next one starts (the history was rewound past it).
+    #[serde(skip)]
+    pub end: Option<u64>,
 }
 
 impl DecisionRecord {
@@ -284,6 +288,7 @@ impl DecisionRecord {
             memory: Vec::new(),
             wm_size: None,
             pending: false,
+            end: None,
         }
     }
 }
@@ -781,6 +786,9 @@ impl History {
 
     /// Where decision `d` ends in the store.
     fn end_of(&self, d: u64) -> u64 {
+        if let Some(end) = self.record(d).and_then(|r| r.end) {
+            return end;
+        }
         let i = self.decisions.partition_point(|r| r.decision <= d);
         self.decisions.get(i).map_or(self.offset, |r| r.offset)
     }
@@ -806,6 +814,35 @@ impl History {
                 f(&v);
             }
         }
+        Ok(())
+    }
+
+    /// Cuts the history back to the end of decision `d`, after the agent
+    /// was restored there (stage 6): later decisions leave the timeline and
+    /// recording goes on from `d`. The store keeps the dropped lines, which
+    /// nothing reads again; a keyframe after them starts the new branch.
+    pub fn rewind(&mut self, d: u64) -> Result<(), String> {
+        if d >= self.current {
+            return Ok(());
+        }
+        let snapshot = self.snapshot_at(d)?;
+        let end = self.end_of(d);
+        self.decisions.retain(|r| r.decision <= d);
+        if let Some(last) = self.decisions.last_mut() {
+            last.end = Some(end);
+            last.pending = false;
+        }
+        self.keyframes.retain(|k| k.decision <= d && k.offset < end);
+        self.gaps.retain(|g| *g <= d);
+        self.current = d;
+        self.live = Some(
+            snapshot
+                .wmes
+                .iter()
+                .map(|w| (w.timetag, w.clone()))
+                .collect(),
+        );
+        self.write_keyframe(&snapshot.wmes);
         Ok(())
     }
 
