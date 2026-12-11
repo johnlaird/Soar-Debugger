@@ -201,7 +201,7 @@ export function Inspector({
   index: WmIndex | null;
   selection: Selection;
   onSelect: Select;
-  /** Opens a rule (prints it until stage 3's rule view). */
+  /** Opens a rule in the rule view. */
   onRule: (rule: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>("wm");

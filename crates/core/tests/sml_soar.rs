@@ -291,3 +291,115 @@ fn state_views_over_sml() {
     );
     c.ok("disconnect", json!({"terminateDebuggee": true}));
 }
+
+#[test]
+fn rules_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    // A copy of the agent, since the test writes an edited rule back.
+    let dir = std::env::temp_dir().join(format!("rules-over-sml-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent_file = dir.join("water-jug.soar");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/agents/water-jug-lookahead.soar"
+        ),
+        &agent_file,
+    )
+    .unwrap();
+    let path = agent_file.to_string_lossy().into_owned();
+
+    let mut c = Client::new();
+    c.ok("initialize", json!({"adapterID": "soar"}));
+    c.ok("launch", json!({"soarPath": soar, "source": path}));
+    c.ok("evaluate", json!({"expression": "watch 3"}));
+    c.ok("soar/run", json!({"unit": "decision", "count": 3}));
+    c.wait_event("stopped", Duration::from_secs(20));
+
+    let list = c.ok("soar/rules", json!({}));
+    let rules = list["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 96, "{list}");
+    let fill = rules
+        .iter()
+        .find(|r| r["name"] == "water-jug*propose*fill")
+        .unwrap();
+    assert_eq!(fill["file"], path.as_str());
+    assert_eq!(fill["role"], "propose");
+    assert_eq!(fill["kind"], "user");
+    assert!(fill["line"].as_u64().unwrap() > 1);
+    assert!(
+        rules
+            .iter()
+            .any(|r| r["kind"] == "default" && r["role"] == "elaborate")
+    );
+
+    let rule = c.ok("soar/rule", json!({"name": "water-jug*propose*fill"}));
+    assert_eq!(rule["matches"]["complete"], 2, "{rule}");
+    let inst = &rule["matches"]["instantiations"][0]["bindings"];
+    assert_eq!(inst["<s>"], "S1", "{rule}");
+    assert!(inst["<j>"].as_str().is_some(), "{rule}");
+    assert!(
+        rule["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("sp {water-jug*propose*fill")
+    );
+    assert_eq!(rule["line"], fill["line"]);
+    assert!(!rule["history"].as_array().unwrap().is_empty(), "{rule}");
+
+    let rule = c.ok("soar/rule", json!({"name": "water-jug*apply*empty"}));
+    let failing: Vec<&Value> = rule["matches"]["conditions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["failing"] == true)
+        .collect();
+    assert_eq!(failing[0]["text"], "(<s> ^operator <o>)", "{rule}");
+    assert!(!failing[0]["left"].as_array().unwrap().is_empty(), "{rule}");
+
+    let why = c.ok("soar/whyNot", json!({"pattern": "(<j> ^contents *)"}));
+    let names: Vec<&str> = why["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["rule"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"water-jug*apply*fill"), "{why}");
+
+    // Edit a rule in place and write it back to its file.
+    let source = rule_source(&mut c, "water-jug*propose*fill");
+    let edited = source.replace("^jug <j> +)", "^jug <j> + ^edited yes +)");
+    assert_ne!(edited, source);
+    let edit = c.ok(
+        "soar/ruleEdit",
+        json!({"text": edited, "writeToFile": true}),
+    );
+    assert_eq!(edit["written"], path.as_str(), "{edit}");
+    assert!(
+        std::fs::read_to_string(&agent_file)
+            .unwrap()
+            .contains("^edited yes")
+    );
+    let rule = c.ok("soar/rule", json!({"name": "water-jug*propose*fill"}));
+    assert_eq!(rule["file"], path.as_str());
+    assert!(rule["text"].as_str().unwrap().contains("^edited yes"));
+    let bad = c.request("soar/ruleEdit", json!({"text": "sp {bad (state <s> -->)}"}));
+    assert!(bad.is_err());
+
+    c.ok(
+        "soar/ruleBreak",
+        json!({"name": "water-jug*apply*fill", "enable": true}),
+    );
+    let rule = c.ok("soar/rule", json!({"name": "water-jug*apply*fill"}));
+    assert_eq!(rule["breakpoint"], true);
+    c.ok("disconnect", json!({"terminateDebuggee": true}));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn rule_source(c: &mut Client, name: &str) -> String {
+    let rule = c.ok("soar/rule", json!({"name": name}));
+    rule["source"].as_str().unwrap().to_owned()
+}

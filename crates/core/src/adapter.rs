@@ -303,6 +303,19 @@ fn fake_decision_items(decision: u64, watch: u32) -> Vec<TraceItem> {
     items
 }
 
+/// The fake agent's two rules, as `print` shows them.
+fn fake_rule(name: &str) -> String {
+    if name.contains("apply") {
+        format!(
+            "sp {{{name}\n    (state <s> ^superstate nil ^operator <o>)\n    (<o> ^name wait)\n    -->\n    (<s> ^waited yes)\n}}\n"
+        )
+    } else {
+        format!(
+            "sp {{{name}\n    (state <s> ^superstate nil)\n    -->\n    (<s> ^operator <o> +)\n    (<o> ^name wait)\n}}\n"
+        )
+    }
+}
+
 /// The fake agent's working memory after `decision` decisions: a top state
 /// with io links, and the selected `wait` operator.
 fn fake_wm(decision: u64) -> String {
@@ -373,6 +386,37 @@ impl KernelAdapter for FakeKernel {
                 }
                 Err(_) => Ok(CommandOutput::error(format!("bad watch level: {level}"))),
             },
+            ["print", "--filename", "--name", "--user"] => Ok(CommandOutput::ok(
+                "_unknown_: fake*propose*wait \n_unknown_: fake*apply*wait \n",
+            )),
+            ["print", "--filename", "--name", _] => Ok(CommandOutput::ok("")),
+            ["print", "--filename", rule] if rule.starts_with("fake*") => Ok(CommandOutput::ok(
+                format!("# source file: _unknown_\n{}", fake_rule(rule)),
+            )),
+            ["print", "--full", "--all"] => Ok(CommandOutput::ok(format!(
+                "{}\n{}",
+                fake_rule("fake*propose*wait"),
+                fake_rule("fake*apply*wait")
+            ))),
+            ["firing-counts", rest @ ..] => {
+                let d = self.state.lock().unwrap().decisions[agent];
+                let mut out = String::new();
+                if rest.is_empty() || rest == ["fake*propose*wait"] {
+                    out.push_str(&format!("{d:>6}:  fake*propose*wait\n"));
+                }
+                if rest.is_empty() || rest == ["fake*apply*wait"] {
+                    out.push_str("     0:  fake*apply*wait\n");
+                }
+                Ok(CommandOutput::ok(out))
+            }
+            ["matches", .., "fake*propose*wait"] => Ok(CommandOutput::ok(
+                "   1 (state <s> ^superstate nil)\n\n1 complete matches.\n*** Complete Matches ***\n(2: S1 ^superstate nil)\n \n",
+            )),
+            ["matches", .., "fake*apply*wait"] => Ok(CommandOutput::ok(
+                "   1 (state <s> ^superstate nil)\n>>>> (<s> ^operator <o>)\n*** Matches For Left ***\n(2: S1 ^superstate nil)\n \n*** Matches for Right ***\n \n     (<o> ^name wait)\n\n0 complete matches.\n",
+            )),
+            ["production", "break", ..] => Ok(CommandOutput::ok("")),
+            ["sp", ..] => Ok(CommandOutput::ok("*")),
             ["print", "--all", "--name"] => Ok(CommandOutput::ok(
                 "fake*propose*wait \nfake*apply*wait \n".to_owned(),
             )),

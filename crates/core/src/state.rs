@@ -52,7 +52,7 @@ pub fn parse_wmes(text: &str) -> Vec<Wme> {
     out
 }
 
-fn parse_wme_line(line: &str) -> Option<Wme> {
+pub(crate) fn parse_wme_line(line: &str) -> Option<Wme> {
     let inner = line.strip_prefix('(')?.strip_suffix(')')?;
     let (tag, rest) = inner.split_once(':')?;
     let timetag = tag.trim().parse().ok()?;

@@ -22,6 +22,7 @@
 pub mod adapter;
 pub mod launch;
 pub mod protocol;
+pub mod rules;
 pub mod session;
 pub mod sml;
 pub mod state;
