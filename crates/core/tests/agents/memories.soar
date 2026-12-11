@@ -1,11 +1,12 @@
 # Test agent for stage 5: semantic and episodic memory, RL and chunking.
 # A tie between two "pick" operators is resolved in a substate, which
 # learns a chunk; then RL rules choose between "left" and "right" moves,
-# rewarded on every "right", until count reaches 8. One smem retrieval.
+# rewarded on every "right", until count reaches 8. Picking stores alpha
+# -> beta in semantic memory, and alpha is then retrieved.
 
 # The test turns the memories on (see memories_and_learning_over_sml):
-# smem --enable, smem --add (alpha -> beta), epmem trigger dc, epmem --enable,
-# rl learning on, chunk always.
+# smem --enable, epmem trigger dc, epmem --enable, rl learning on, chunk always.
+# (Not smem --add: in Soar 9.6.5 it can crash the kernel over SML.)
 
 sp {propose*pick
    (state <s> ^superstate nil -^picked)
@@ -26,8 +27,15 @@ sp {apply*pick
 -->
    (<s> ^picked <v> ^count 0)}
 
+sp {apply*pick*store
+   (state <s> ^operator.name pick ^smem.command <c>)
+-->
+   (<c> ^store <a> <b>)
+   (<a> ^name alpha ^next <b>)
+   (<b> ^name beta ^value 2)}
+
 sp {retrieve*alpha
-   (state <s> ^superstate nil ^smem.command <c>)
+   (state <s> ^superstate nil ^picked ^smem.command <c>)
 -->
    (<c> ^query <q>)
    (<q> ^name alpha)}

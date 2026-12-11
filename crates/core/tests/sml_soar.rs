@@ -519,7 +519,6 @@ fn memories_and_learning_over_sml() {
     c.ok("launch", json!({"soarPath": soar}));
     for command in [
         "smem --enable",
-        "smem --add { (<a> ^name alpha ^next <b>) (<b> ^name beta ^value 2) }",
         "epmem --set trigger dc",
         "epmem --enable",
         "rl --set learning on",
@@ -543,6 +542,11 @@ fn memories_and_learning_over_sml() {
     let rl = c.ok("soar/rl", json!({}));
     assert_eq!(rl["values"].as_array().unwrap().len(), 2, "{rl}");
 
+    c.ok("soar/run", json!({"unit": "decision", "count": 4}));
+    c.wait_event("stopped", Duration::from_secs(20));
+    c.ok("soar/run", json!({"unit": "forever"}));
+    c.wait_event("stopped", Duration::from_secs(20));
+
     let all = c.ok("soar/smem", json!({}));
     assert_eq!(all["total"], 2, "{all}");
     let found = c.ok("soar/smem", json!({"query": "(<a> ^name alpha)"}));
@@ -550,11 +554,6 @@ fn memories_and_learning_over_sml() {
     assert!(alpha["id"].as_str().unwrap().starts_with('@'), "{found}");
     let one = c.ok("soar/smem", json!({"lti": alpha["id"]}));
     assert!(!one["nodes"].as_array().unwrap().is_empty(), "{one}");
-
-    c.ok("soar/run", json!({"unit": "decision", "count": 4}));
-    c.wait_event("stopped", Duration::from_secs(20));
-    c.ok("soar/run", json!({"unit": "forever"}));
-    c.wait_event("stopped", Duration::from_secs(20));
 
     // The retrieval shows on the timeline and in the links.
     let h = c.ok("soar/history", json!({}));
@@ -565,6 +564,7 @@ fn memories_and_learning_over_sml() {
         .flat_map(|r| r["memory"].as_array().cloned().unwrap_or_default())
         .map(|e| e.as_str().unwrap().to_owned())
         .collect();
+    assert!(events.contains(&"smem store".to_owned()), "{events:?}");
     assert!(events.contains(&"smem query".to_owned()), "{events:?}");
     assert!(events.contains(&"smem success".to_owned()), "{events:?}");
     let smem = c.ok("soar/smem", json!({}));
