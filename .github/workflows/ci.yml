@@ -89,7 +89,9 @@ jobs:
   # Runs the core against a real Soar 9.6 kernel over SML.
   soar-integration:
     name: Soar 9.6 over SML
-    runs-on: ubuntu-24.04
+    # Soar's own CI builds on 22.04; built on 24.04, Soar 9.6.5's semantic
+    # memory crashes the kernel.
+    runs-on: ubuntu-22.04
     env:
       SOAR_REF: releases/9.6.5
     steps:
@@ -107,7 +109,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: soar/out
-          key: soar-${{ runner.os }}-${{ env.SOAR_REF }}-cli-2
+          key: soar-${{ runner.os }}-${{ env.SOAR_REF }}-cli-ubuntu-22.04
 
       - name: Build Soar
         if: steps.soar-cache.outputs.cache-hit != 'true'
