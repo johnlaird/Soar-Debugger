@@ -524,14 +524,6 @@ fn memories_and_learning_over_sml() {
         "rl --set learning on",
         "chunk always",
         &format!("source {agent}"),
-        // What soar/modules runs, one at a time, to see which a kernel fails on.
-        "smem",
-        "smem --stats",
-        "epmem --get learning",
-        "epmem --stats",
-        "rl --get learning",
-        "chunk",
-        "explain all",
     ] {
         let out = c.request("evaluate", json!({"expression": command}));
         eprintln!("{command}: {out:?}");
@@ -545,6 +537,8 @@ fn memories_and_learning_over_sml() {
     }
     assert_eq!(m["chunking"]["mode"], "always");
     assert_eq!(m["chunking"]["explainAll"], false);
+    assert_eq!(m["smem"]["stats"][0][0], "Nodes", "{m}");
+    assert_eq!(m["epmem"]["stats"][0][0], "Time", "{m}");
     c.ok("soar/setExplainAll", json!({"enabled": true}));
     // Start sampling RL values.
     let rl = c.ok("soar/rl", json!({}));

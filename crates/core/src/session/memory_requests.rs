@@ -28,6 +28,21 @@ use crate::protocol::Request;
 use crate::rules::parse_firing_counts;
 use crate::state::Wme;
 
+/// Semantic memory statistics shown, with their labels.
+const SMEM_STATS: &[(&str, &str)] = &[
+    ("nodes", "Nodes"),
+    ("edges", "Edges"),
+    ("queries", "Queries"),
+    ("retrieves", "Retrieves"),
+    ("stores", "Stores"),
+];
+/// Episodic memory statistics shown, with their labels.
+const EPMEM_STATS: &[(&str, &str)] = &[
+    ("time", "Time"),
+    ("queries", "Queries"),
+    ("retrievals", "Retrievals"),
+];
+
 /// The most LTIs `soar/smem` returns.
 const MAX_LTIS: usize = 2_000;
 /// The most RL samples kept per agent.
@@ -72,9 +87,7 @@ impl Session {
                 let rows = parse_table(&text);
                 let enabled = table_value(&rows, "Enabled") == Some("on");
                 let stats = if enabled {
-                    self.try_command(&agent, "smem --stats")?
-                        .map(|t| parse_table(&t))
-                        .unwrap_or_default()
+                    self.module_stats(&agent, "smem", SMEM_STATS)?
                 } else {
                     Vec::new()
                 };
@@ -85,10 +98,7 @@ impl Session {
         let epmem = match self.try_command(&agent, "epmem --get learning")? {
             Some(text) => {
                 let enabled = text.trim().ends_with("on");
-                let stats = self
-                    .try_command(&agent, "epmem --stats")?
-                    .map(|t| parse_table(&t))
-                    .unwrap_or_default();
+                let stats = self.module_stats(&agent, "epmem", EPMEM_STATS)?;
                 // Time is the number the next episode will get.
                 let episodes = table_value(&stats, "Time")
                     .and_then(|t| t.parse::<u64>().ok())
@@ -120,6 +130,27 @@ impl Session {
             None => json!({ "available": false }),
         };
         Ok(json!({ "smem": smem, "epmem": epmem, "rl": rl, "chunking": chunking }))
+    }
+
+    /// Statistics asked for one at a time. The whole summary (`smem --stats`,
+    /// `epmem --stats`) also prints the SQLite version, which crashes some
+    /// Soar 9.6.5 builds (seen on GitHub's Ubuntu 24.04 runners).
+    fn module_stats(
+        &self,
+        agent: &str,
+        module: &str,
+        names: &[(&str, &str)],
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut rows = Vec::new();
+        for (stat, label) in names {
+            if let Some(text) = self.try_command(agent, &format!("{module} --stats {stat}"))? {
+                let value = text.trim();
+                if !value.is_empty() {
+                    rows.push(((*label).to_owned(), value.to_owned()));
+                }
+            }
+        }
+        Ok(rows)
     }
 
     fn set_module(&self, req: &Request) -> Outcome {
