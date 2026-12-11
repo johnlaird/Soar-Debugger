@@ -20,6 +20,16 @@
 //! `soar/traceSearch`, `soar/traceExport`, `soar/traceClear`,
 //! `soar/createAgent` and `soar/openFile`.
 //!
+//! State (stage 2): `soar/state` `{threadId, refresh}` (goal stack and
+//! working memory, with WMEs added and removed since the previous stop at
+//! an earlier decision), `soar/preferences` `{state}` (operator candidates
+//! and their preferences), `soar/wmeSupport` `{id}` (o- or i-support and
+//! the rule behind each WME of an identifier), `soar/taskPanel` and
+//! `soar/setTaskPanelConfig` `{path | config}`. The DAP requests
+//! `stackTrace`, `scopes` and `variables` show the same goal stack and
+//! working memory to any DAP client. Once a client has asked for state,
+//! working memory is read at every stop, before `stopped` is sent.
+//!
 //! Events: `initialized`, `continued`, `stopped` (with `soar.decisions` per
 //! thread), `thread`, `output`, `terminated`, and `soar/traceChanged`
 //! (sent at most every 50 ms per agent while its trace grows).
@@ -41,6 +51,10 @@ use crate::adapter::{
 use crate::launch::LaunchedKernel;
 use crate::protocol::{Event, Message, Request, Response};
 use crate::sml::{DEFAULT_PORT, SmlAdapter};
+use crate::state::{
+    self, IdNumbers, Snapshot, TaskPanelConfig, WmView, parse_operator_preferences, parse_stack,
+    parse_wme_support, parse_wmes,
+};
 use crate::trace::{
     SearchBy, TraceItem, TraceKind, TraceRecord, TraceStore, ViewRow, ViewSpec, is_identifier,
 };
@@ -127,6 +141,10 @@ struct AgentThread {
     dirty: bool,
     /// The last view computed, valid while the trace length is unchanged.
     view_cache: Option<(ViewSpec, u64, Arc<Vec<ViewRow>>)>,
+    /// Working memory at the latest stop, and at the stop before it (an
+    /// earlier decision), which change marks are measured from.
+    snapshot: Option<Snapshot>,
+    previous: Option<Snapshot>,
 }
 
 impl AgentThread {
@@ -154,6 +172,12 @@ struct State {
     stop_reason: &'static str,
     /// Command names from the kernel's `help` and `alias`, read once.
     commands: Option<Vec<String>>,
+    /// Set once a client asks for state: working memory is then read at
+    /// every stop, so changes can be marked.
+    watch_state: bool,
+    task_panel: TaskPanelConfig,
+    /// Numbers for identifiers, for DAP `variablesReference`s.
+    ids: IdNumbers,
 }
 
 impl State {
@@ -168,6 +192,8 @@ impl State {
             trace: TraceStore::new(),
             dirty: false,
             view_cache: None,
+            snapshot: None,
+            previous: None,
         });
         self.threads.last_mut().expect("just pushed")
     }
@@ -557,6 +583,206 @@ impl Session {
                 let id = self.shared.state.lock().unwrap().thread_by_name(name).id;
                 Ok(json!({ "threadId": id }))
             }
+            "soar/state" => {
+                let (id, agent) = self.agent_arg(req)?;
+                let refresh = args
+                    .get("refresh")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let have = {
+                    let mut state = self.shared.state.lock().unwrap();
+                    state.watch_state = true;
+                    state.thread(id).is_some_and(|t| t.snapshot.is_some())
+                };
+                if refresh || !have {
+                    self.shared
+                        .refresh_state(&agent)
+                        .map_err(|e| e.to_string())?;
+                }
+                let mut state = self.shared.state.lock().unwrap();
+                let thread = state.thread(id).ok_or("the agent is gone")?;
+                let view = WmView::new(
+                    thread.snapshot.as_ref().ok_or("no working memory read")?,
+                    thread.previous.as_ref(),
+                );
+                Ok(serde_json::to_value(view).map_err(|e| e.to_string())?)
+            }
+            "soar/preferences" => {
+                let (_, agent) = self.agent_arg(req)?;
+                let goal = args
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .filter(|s| state::is_identifier(s))
+                    .ok_or("soar/preferences needs a state identifier")?;
+                let out = self
+                    .adapter()?
+                    .execute(&agent, &format!("preferences {goal} operator --names"))
+                    .map_err(|e| e.to_string())?;
+                if out.is_error {
+                    return Err(out.text);
+                }
+                Ok(json!({ "state": goal, "candidates": parse_operator_preferences(&out.text) }))
+            }
+            "soar/wmeSupport" => {
+                let (thread_id, agent) = self.agent_arg(req)?;
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| state::is_identifier(s))
+                    .ok_or("soar/wmeSupport needs an identifier")?;
+                let attrs: Vec<String> = {
+                    let mut state = self.shared.state.lock().unwrap();
+                    let mut attrs: Vec<String> = state
+                        .thread(thread_id)
+                        .and_then(|t| t.snapshot.as_ref())
+                        .map(|s| {
+                            s.wmes
+                                .iter()
+                                .filter(|w| w.id == id && !w.acceptable)
+                                .map(|w| w.attr.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    attrs.sort();
+                    attrs.dedup();
+                    attrs
+                };
+                let adapter = self.adapter()?;
+                let mut support = Vec::new();
+                for attr in attrs {
+                    let out = adapter
+                        .execute(&agent, &format!("preferences {id} {attr} --names"))
+                        .map_err(|e| e.to_string())?;
+                    support.extend(parse_wme_support(&out.text));
+                }
+                Ok(json!({ "id": id, "support": support }))
+            }
+            "soar/taskPanel" => {
+                let (id, agent) = self.agent_arg(req)?;
+                let have = {
+                    let mut state = self.shared.state.lock().unwrap();
+                    state.watch_state = true;
+                    state.thread(id).is_some_and(|t| t.snapshot.is_some())
+                };
+                if !have {
+                    self.shared
+                        .refresh_state(&agent)
+                        .map_err(|e| e.to_string())?;
+                }
+                let mut state = self.shared.state.lock().unwrap();
+                let config = state.task_panel.clone();
+                let thread = state.thread(id).ok_or("the agent is gone")?;
+                let snap = thread.snapshot.as_ref().ok_or("no working memory read")?;
+                Ok(json!({ "sections": state::task_panel(&config, &snap.wmes, &snap.stack) }))
+            }
+            "soar/setTaskPanelConfig" => {
+                let config = match (args.get("path").and_then(Value::as_str), args.get("config")) {
+                    (Some(path), _) => {
+                        let text = std::fs::read_to_string(path)
+                            .map_err(|e| format!("could not read {path}: {e}"))?;
+                        serde_json::from_str(&text)
+                            .map_err(|e| format!("{path} is not a task panel file: {e}"))?
+                    }
+                    (None, Some(config)) if !config.is_null() => {
+                        serde_json::from_value(config.clone()).map_err(|e| e.to_string())?
+                    }
+                    _ => TaskPanelConfig::default(),
+                };
+                let body = serde_json::to_value(&config).map_err(|e| e.to_string())?;
+                self.shared.state.lock().unwrap().task_panel = config;
+                Ok(body)
+            }
+            "stackTrace" => {
+                let (id, agent) = self.agent_arg(req)?;
+                let have = self
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .thread(id)
+                    .is_some_and(|t| t.snapshot.is_some());
+                if !have {
+                    self.shared
+                        .refresh_state(&agent)
+                        .map_err(|e| e.to_string())?;
+                }
+                let mut state = self.shared.state.lock().unwrap();
+                let stack = state
+                    .thread(id)
+                    .and_then(|t| t.snapshot.as_ref())
+                    .map(|s| s.stack.clone())
+                    .unwrap_or_default();
+                let frames: Vec<Value> = stack
+                    .iter()
+                    .rev()
+                    .map(|g| {
+                        let mut name = g.id.clone();
+                        if let Some(i) = &g.impasse {
+                            name.push_str(&format!(" ({i})"));
+                        }
+                        if let Some(o) = &g.operator {
+                            name.push_str(&format!(" · {} ({})", o.id, o.name));
+                        }
+                        json!({ "id": state.ids.number(&g.id), "name": name, "line": 0, "column": 0 })
+                    })
+                    .collect();
+                Ok(json!({ "stackFrames": frames, "totalFrames": frames.len() }))
+            }
+            "scopes" => {
+                let frame = args
+                    .get("frameId")
+                    .and_then(Value::as_i64)
+                    .ok_or("scopes needs a frameId")?;
+                let state = self.shared.state.lock().unwrap();
+                let id = state.ids.id(frame).ok_or("no such frame")?;
+                Ok(json!({ "scopes": [{
+                    "name": format!("State {id}"),
+                    "variablesReference": frame,
+                    "expensive": false,
+                }]}))
+            }
+            "variables" => {
+                let reference = args
+                    .get("variablesReference")
+                    .and_then(Value::as_i64)
+                    .ok_or("variables needs a variablesReference")?;
+                let (thread_id, _) = self.agent_arg(req)?;
+                let mut state = self.shared.state.lock().unwrap();
+                let id = state
+                    .ids
+                    .id(reference)
+                    .ok_or("no such reference")?
+                    .to_owned();
+                let wmes = state
+                    .thread(thread_id)
+                    .and_then(|t| t.snapshot.as_ref())
+                    .map(|s| s.wmes.clone())
+                    .unwrap_or_default();
+                let has_children: std::collections::HashSet<&str> =
+                    wmes.iter().map(|w| w.id.as_str()).collect();
+                let vars: Vec<Value> = state::children(&wmes, &id)
+                    .into_iter()
+                    .map(|w| {
+                        let reference = if has_children.contains(w.value.as_str()) {
+                            state.ids.number(&w.value)
+                        } else {
+                            0
+                        };
+                        let value = if w.acceptable {
+                            format!("{} +", w.value)
+                        } else {
+                            w.value.clone()
+                        };
+                        json!({
+                            "name": format!("^{}", w.attr),
+                            "value": value,
+                            "variablesReference": reference,
+                            "soar": { "timetag": w.timetag },
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "variables": vars }))
+            }
             "soar/openFile" => {
                 let path = args
                     .get("path")
@@ -901,7 +1127,48 @@ impl Shared {
         }
     }
 
-    /// Sends `stopped` with each agent's decision count.
+    /// Reads an agent's goal stack and working memory. The snapshot it
+    /// replaces becomes the one changes are measured from, unless it was
+    /// taken at the same decision.
+    fn refresh_state(&self, agent: &str) -> Result<(), AdapterError> {
+        let adapter = self
+            .state
+            .lock()
+            .unwrap()
+            .adapter
+            .clone()
+            .ok_or_else(|| AdapterError::Disconnected("not attached".to_owned()))?;
+        let stack_out = adapter.execute(agent, state::STACK_COMMAND)?;
+        let mut stack = parse_stack(&stack_out.text);
+        let bottom = stack.last().map_or("S1".to_owned(), |s| s.id.clone());
+        let wm_out = adapter.execute(agent, &state::wm_command(&bottom))?;
+        if wm_out.is_error {
+            return Err(AdapterError::Command(wm_out.text));
+        }
+        let decision = adapter.decision_count(agent)?;
+        let mut state = self.state.lock().unwrap();
+        let thread = state.thread_by_name(agent);
+        for goal in &mut stack {
+            if let Some((index, d)) = thread.trace.state_start(&goal.id) {
+                goal.trace_index = Some(index);
+                goal.start_decision = Some(d);
+            }
+        }
+        let snapshot = Snapshot {
+            decision,
+            wmes: parse_wmes(&wm_out.text),
+            stack,
+        };
+        if let Some(old) = thread.snapshot.replace(snapshot)
+            && old.decision != decision
+        {
+            thread.previous = Some(old);
+        }
+        Ok(())
+    }
+
+    /// Sends `stopped` with each agent's decision count, after reading
+    /// working memory if a client is showing it.
     fn report_stop(&self) {
         let (adapter, agents, reason) = {
             let mut state = self.state.lock().unwrap();
@@ -925,6 +1192,16 @@ impl Shared {
                 .and_then(|a| a.decision_count(name).ok())
                 .unwrap_or(*from_trace);
             decisions.insert(id.to_string(), json!(n));
+        }
+        if self.state.lock().unwrap().watch_state {
+            for (_, name, _) in &agents {
+                if let Err(e) = self.refresh_state(name) {
+                    self.send_event(
+                        "output",
+                        json!({ "category": "stderr", "output": format!("Could not read working memory: {e}\n") }),
+                    );
+                }
+            }
         }
         self.flush_trace_events();
         let first = agents.first().map_or(1, |a| a.0);
@@ -1261,6 +1538,82 @@ mod tests {
         h.ok("evaluate", json!({"expression": "print s1", "threadId": 2}));
         assert_eq!(h.ok("soar/trace", json!({"threadId": 2}))["total"], 2);
         assert_eq!(h.ok("soar/trace", json!({"threadId": 1}))["total"], 0);
+    }
+
+    #[test]
+    fn state_marks_changes_between_stops() {
+        let mut h = Harness::new();
+        let s = h.ok("soar/state", json!({}));
+        assert_eq!(s["decision"], 0);
+        assert_eq!(s["stack"][0]["id"], "S1");
+        assert!(s.get("since").is_none());
+        h.ok("soar/run", json!({"unit": "decision", "count": 2}));
+        h.wait_event("stopped");
+        let s = h.ok("soar/state", json!({}));
+        assert_eq!(s["decision"], 2);
+        assert_eq!(s["since"], 0);
+        assert_eq!(s["stack"][0]["operator"]["name"], "wait");
+        // The operator, its acceptable preference and its name were added.
+        assert_eq!(s["added"].as_array().unwrap().len(), 3);
+        h.ok("next", json!({}));
+        h.wait_event("stopped");
+        let s = h.ok("soar/state", json!({}));
+        assert_eq!(s["since"], 2);
+        assert_eq!(s["removed"].as_array().unwrap().len(), 3);
+        assert_eq!(s["removed"][1]["value"], "O2");
+        // Refreshing at the same decision keeps the marks.
+        let again = h.ok("soar/state", json!({"refresh": true}));
+        assert_eq!(again["since"], 2);
+    }
+
+    #[test]
+    fn preferences_goal_stack_and_variables() {
+        let mut h = Harness::new();
+        h.ok("next", json!({}));
+        h.wait_event("stopped");
+        let p = h.ok("soar/preferences", json!({"state": "S1"}));
+        assert_eq!(p["candidates"][0]["id"], "O1");
+        assert_eq!(
+            p["candidates"][0]["preferences"][0]["rule"],
+            "fake*propose*wait"
+        );
+        assert!(!response(&h.request("soar/preferences", json!({"state": "x"}))[0]).success);
+        let frames = h.ok("stackTrace", json!({"threadId": 1}));
+        let frame = &frames["stackFrames"][0];
+        assert_eq!(frame["name"], "S1 · O1 (wait)");
+        let scopes = h.ok("scopes", json!({"frameId": frame["id"]}));
+        let reference = scopes["scopes"][0]["variablesReference"].clone();
+        let vars = h.ok("variables", json!({"variablesReference": reference}));
+        let vars = vars["variables"].as_array().unwrap();
+        assert_eq!(vars[0]["name"], "^io");
+        assert!(vars[0]["variablesReference"].as_i64().unwrap() > 0);
+        let op = vars.iter().find(|v| v["value"] == "O1").unwrap();
+        assert!(op["variablesReference"].as_i64().unwrap() > 0);
+        assert!(vars.iter().any(|v| v["value"] == "O1 +"));
+        let support = h.ok("soar/wmeSupport", json!({"id": "S1"}));
+        assert_eq!(support["support"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn task_panel_follows_its_configuration() {
+        let mut h = Harness::new();
+        let panel = h.ok("soar/taskPanel", json!({}));
+        assert_eq!(panel["sections"][0]["label"], "Desireds");
+        h.ok(
+            "soar/setTaskPanelConfig",
+            json!({"config": {"sections": [{"label": "IO", "path": "io", "scope": "top"}]}}),
+        );
+        let panel = h.ok("soar/taskPanel", json!({}));
+        assert_eq!(panel["sections"][0]["items"][0]["value"], "I1");
+        assert_eq!(
+            panel["sections"][0]["items"][0]["summary"],
+            "^input-link I2 ^output-link I3"
+        );
+        let missing = h.request(
+            "soar/setTaskPanelConfig",
+            json!({"path": "/no/such/file.json"}),
+        );
+        assert!(!response(&missing[0]).success);
     }
 
     #[test]

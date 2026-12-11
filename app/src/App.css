@@ -37,7 +37,7 @@ button:disabled {
 
 .window {
   display: grid;
-  grid-template-columns: 220px 1fr 300px;
+  grid-template-columns: 240px 1fr 380px;
   grid-template-rows: auto 1fr 80px;
   grid-template-areas:
     "toolbar toolbar toolbar"
@@ -584,4 +584,287 @@ button:disabled {
 .muted {
   color: #8c959f;
   margin: 0;
+}
+
+/* ---- Stage 2: state views ---- */
+
+.left,
+.right {
+  overflow: auto;
+}
+
+.panel a {
+  cursor: pointer;
+}
+
+.panel a.id,
+.line a.id {
+  color: #8250df;
+  font-family: var(--mono);
+}
+
+a.id.selected,
+.line a.id.selected {
+  background: #fbefff;
+  outline: 1px solid #c297ff;
+  border-radius: 2px;
+}
+
+.panel h3 {
+  font-size: 12px;
+  margin: 6px 0 2px;
+  color: #57606a;
+}
+
+.panel ul,
+.panel ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.error {
+  color: #cf222e;
+  margin: 2px 0;
+}
+
+.goal-stack li {
+  font-family: var(--mono);
+  padding: 1px 0;
+}
+
+.goal-stack li.current > a.id {
+  font-weight: 600;
+}
+
+.impasse {
+  color: #bc4c00;
+}
+
+.decision-link {
+  color: #0969da;
+}
+
+.task-section li {
+  padding: 1px 0;
+}
+
+.task-section .summary {
+  font-family: var(--mono);
+  color: #57606a;
+  font-size: 12px;
+  padding-left: 12px;
+}
+
+.mark {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  background: #eaeef2;
+}
+
+.mark-achieved {
+  background: #dafbe1;
+  color: #116329;
+}
+
+.task-config {
+  margin-top: 8px;
+}
+
+.task-config input {
+  width: 100%;
+  margin: 4px 0;
+}
+
+.inspector .tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.inspector .tabs [aria-selected="true"] {
+  background: #fff;
+  border-bottom-color: #fff;
+  font-weight: 600;
+}
+
+.wm-tools {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.wm-tools input {
+  flex: 1;
+  min-width: 0;
+}
+
+.wm-tools input.pattern {
+  font-family: var(--mono);
+}
+
+.changes {
+  font-size: 12px;
+}
+
+.wm-tree,
+.wm-tree ul {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.wm-tree ul {
+  padding-left: 14px;
+}
+
+.wm-tree .fold {
+  display: inline-block;
+  width: 14px;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+.wme.added > .attr,
+.wme.added > .const,
+.wme.added > a.id {
+  background: #dafbe1;
+  color: #116329;
+}
+
+.wme.removed {
+  color: #a40e26;
+  text-decoration: line-through;
+}
+
+.wme.acceptable {
+  color: #6e7781;
+}
+
+.wme.hit > .attr {
+  outline: 2px solid #bf8700;
+}
+
+.attr {
+  color: #0550ae;
+}
+
+.timetag {
+  color: #afb8c1;
+  margin-left: 6px;
+  font-size: 10px;
+}
+
+.support {
+  margin-left: 6px;
+  font-size: 10px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: #ddf4ff;
+  color: #0969da;
+}
+
+.support-o {
+  background: #fff8c5;
+  color: #7d4e00;
+}
+
+.pinned {
+  border: 1px dashed #d0d7de;
+  border-radius: 4px;
+  padding: 4px;
+  margin-bottom: 6px;
+}
+
+.pin-head button {
+  margin-left: 6px;
+  padding: 0 4px;
+}
+
+.pattern-hits {
+  font-family: var(--mono);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.wm-graph {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.wm-graph line {
+  stroke: #8c959f;
+}
+
+.wm-graph .edge text {
+  fill: #0550ae;
+  font-size: 10px;
+}
+
+.wm-graph .edge.added line {
+  stroke: #1a7f37;
+  stroke-width: 2;
+}
+
+.wm-graph .edge.added text {
+  fill: #1a7f37;
+}
+
+.wm-graph rect {
+  fill: #f6f8fa;
+  stroke: #d0d7de;
+}
+
+.wm-graph .node.ident {
+  cursor: pointer;
+}
+
+.wm-graph .node.ident rect {
+  fill: #fbefff;
+  stroke: #c297ff;
+}
+
+.wm-graph .node.selected rect {
+  stroke: #8250df;
+  stroke-width: 2;
+}
+
+.prefs table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.prefs th {
+  text-align: left;
+  color: #57606a;
+  font-weight: 600;
+  border-bottom: 1px solid #d0d7de;
+}
+
+.prefs td {
+  vertical-align: top;
+  border-bottom: 1px solid #eaeef2;
+  padding: 2px 4px 2px 0;
+}
+
+.prefs tr.chosen {
+  background: #ddf4ff;
+}
+
+.prefs .pref-kind {
+  color: #57606a;
+}
+
+.prefs .pref-rejects {
+  color: #a40e26;
+}
+
+.prefs a.rule {
+  font-family: var(--mono);
+  color: #1a7f37;
+  word-break: break-all;
 }

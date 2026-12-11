@@ -42,6 +42,12 @@ interface Props {
   onCommand: (command: string) => void;
   /** Reports a message for the status line. */
   onNotice: (text: string) => void;
+  /** Selects an identifier in every view. */
+  onSelectId?: (id: string) => void;
+  /** The selected identifier, marked wherever it appears. */
+  selectedId?: string;
+  /** A trace line to scroll to; `n` changes for each request. */
+  locate?: { index: number; n: number };
 }
 
 /**
@@ -49,7 +55,16 @@ interface Props {
  * kind filters, folding, search and links. Only the visible rows are
  * fetched, so a trace of millions of lines scrolls like a short one.
  */
-export function TraceView({ client, threadId, version, onCommand, onNotice }: Props) {
+export function TraceView({
+  client,
+  threadId,
+  version,
+  onCommand,
+  onNotice,
+  onSelectId,
+  selectedId,
+  locate,
+}: Props) {
   const [groups, setGroups] = useState<Set<string>>(() => new Set(KIND_GROUPS.map((g) => g.key)));
   const [fold, setFold] = useState<FoldSpec>({
     decisions: false,
@@ -164,6 +179,20 @@ export function TraceView({ client, threadId, version, onCommand, onNotice }: Pr
     pendingRow.current = row;
     if (refetch) void fetchWindow(row - Math.floor(visibleCount / 2));
   };
+
+  // Scroll to a line another view asked for (a state's start).
+  useEffect(() => {
+    if (!locate) return;
+    client
+      .request<{ row: number | null }>("soar/traceLocate", { threadId, view, index: locate.index })
+      .then((r) => {
+        if (r.row !== null) scrollToRow(r.row, true);
+        else onNotice("That line is folded or filtered out of the trace view.");
+      })
+      .catch((e: unknown) => onNotice(String(e)));
+    // Only a new request scrolls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locate]);
 
   const toggleFold = (index: number) => {
     setFold((f) => {
@@ -347,6 +376,8 @@ export function TraceView({ client, threadId, version, onCommand, onNotice }: Pr
               }
               onHoverId={hoverId}
               onLeaveId={leaveId}
+              onSelectId={onSelectId}
+              selectedId={selectedId}
             />
           ))}
         </div>
@@ -369,9 +400,22 @@ interface LineProps {
   onOpenFile: (path: string, line: number) => void;
   onHoverId: (id: string, e: React.MouseEvent) => void;
   onLeaveId: () => void;
+  onSelectId?: (id: string) => void;
+  selectedId?: string;
 }
 
-function TraceLine({ row, top, isHit, onToggle, onCommand, onOpenFile, onHoverId, onLeaveId }: LineProps) {
+function TraceLine({
+  row,
+  top,
+  isHit,
+  onToggle,
+  onCommand,
+  onOpenFile,
+  onHoverId,
+  onLeaveId,
+  onSelectId,
+  selectedId,
+}: LineProps) {
   const folded = (row.hidden ?? 0) > 0;
   const prefix =
     row.kind === "decision" || row.kind === "state"
@@ -397,8 +441,11 @@ function TraceLine({ row, top, isHit, onToggle, onCommand, onOpenFile, onHoverId
         return (
           <a
             key={i}
-            className="id"
-            onClick={() => onCommand(`print ${t.text}`)}
+            className={`id${t.text === selectedId ? " selected" : ""}`}
+            title={onSelectId ? "Click to select; Shift-click to print" : undefined}
+            onClick={(e) =>
+              onSelectId && !e.shiftKey ? onSelectId(t.text) : onCommand(`print ${t.text}`)
+            }
             onMouseEnter={(e) => onHoverId(t.text, e)}
             onMouseLeave={onLeaveId}
           >

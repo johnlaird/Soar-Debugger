@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "./App";
 import type { DapEvent, Message, Request, TraceRow, Transport, ViewSpec } from "./protocol";
 
@@ -107,6 +107,37 @@ function fakeCore(): FakeCore {
           const index = hits[0]?.index ?? null;
           return [ok({ index, ordinal: hits.length ? 1 : 0, total: hits.length, unfold: [], row: index })];
         }
+        case "soar/state": {
+          const op = decisions > 0 ? [{ timetag: 100 + decisions, id: "S1", attr: "operator", value: `O${decisions}` }, { timetag: 200 + decisions, id: `O${decisions}`, attr: "name", value: "wait" }] : [];
+          return [
+            ok({
+              decision: decisions,
+              since: decisions > 0 ? decisions - 1 : undefined,
+              stack: [{ id: "S1", depth: 1, operator: decisions > 0 ? { id: `O${decisions}`, name: "wait" } : undefined }],
+              wmes: [
+                { timetag: 1, id: "S1", attr: "io", value: "I1" },
+                { timetag: 2, id: "S1", attr: "type", value: "state" },
+                { timetag: 3, id: "I1", attr: "output-link", value: "I3" },
+                { timetag: 4, id: "S1", attr: "desired", value: "D1" },
+                { timetag: 5, id: "D1", attr: "achieved", value: "yes" },
+                ...op,
+              ],
+              added: decisions > 0 ? [100 + decisions, 200 + decisions] : [],
+              removed: decisions > 1 ? [{ timetag: 99 + decisions, id: "S1", attr: "operator", value: `O${decisions - 1}` }] : [],
+            }),
+          ];
+        }
+        case "soar/preferences":
+          return [
+            ok({
+              state: args.state,
+              candidates: decisions > 0 ? [{ id: `O${decisions}`, name: "wait", preferences: [{ kind: "acceptables", value: "+", support: "I", rule: "fake*propose*wait" }] }] : [],
+            }),
+          ];
+        case "soar/wmeSupport":
+          return [ok({ id: args.id, support: [{ id: "S1", attr: "desired", value: "D1", support: "O", rule: "fake*apply*init" }] })];
+        case "soar/taskPanel":
+          return [ok({ sections: [{ label: "Desireds", items: [{ state: "S1", value: "D1", summary: "^achieved yes", marks: ["achieved"] }] }] })];
         case "completions": {
           const text = (args.text as string).slice(0, (args.column as number) - 1);
           const commands = ["matches", "print", "run"].filter((c) => c.startsWith(text));
@@ -171,7 +202,7 @@ describe("App", () => {
     await attached();
     fireEvent.click(screen.getByText("Step decision"));
     await waitFor(() => expect(screen.getByText("Decision 1")).toBeTruthy());
-    expect(await screen.findByText("O1")).toBeTruthy();
+    expect((await screen.findAllByText("O1")).length).toBeGreaterThan(0);
   });
 
   it("keeps an unfinished sp open for more lines", async () => {
@@ -233,5 +264,39 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("Search trace"), { target: { value: "fake" } });
     fireEvent.submit(screen.getByLabelText("Search trace").closest("form")!);
     expect(await screen.findByText("1 of 1")).toBeTruthy();
+  });
+
+  it("shows the goal stack, task panel and working memory with change marks", async () => {
+    const core = await attached();
+    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    await waitFor(() => expect(stack.textContent).toContain("S1"));
+    const task = screen.getByRole("region", { name: "Task panel" });
+    await waitFor(() => expect(task.textContent).toContain("achieved"));
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await waitFor(() => expect(stack.textContent).toContain("O1 (wait)"));
+    const inspector = screen.getByRole("region", { name: "Inspector" });
+    await waitFor(() => expect(inspector.querySelector(".wme.added")?.textContent).toContain("^operator"));
+    // Support of the root's WMEs, from soar/wmeSupport.
+    await waitFor(() => expect(inspector.querySelector(".support-o")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await waitFor(() => expect(inspector.querySelector(".wme.removed")?.textContent).toContain("O1"));
+    expect(core.requests.some((r) => r.command === "soar/state")).toBe(true);
+  });
+
+  it("links the selection: an operator opens its preferences; a pattern finds WMEs", async () => {
+    await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    await waitFor(() => expect(stack.textContent).toContain("O1"));
+    fireEvent.click(within(stack).getByText("O1"));
+    const inspector = screen.getByRole("region", { name: "Inspector" });
+    await waitFor(() => expect(inspector.textContent).toContain("fake*propose*wait"));
+    fireEvent.click(within(inspector).getByRole("tab", { name: "Working memory" }));
+    fireEvent.change(within(inspector).getByLabelText("WME pattern"), { target: { value: "(<s> ^desired.achieved <a>)" } });
+    fireEvent.click(within(inspector).getByText("Find"));
+    expect(inspector.textContent).toContain("1 matching WMEs");
+    // Clicking an identifier selects it everywhere: the inspector roots there.
+    fireEvent.click(within(stack).getByText("S1"));
+    await waitFor(() => expect(inspector.querySelector(".wm-tools .id")?.textContent).toBe("S1"));
   });
 });
