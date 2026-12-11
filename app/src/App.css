@@ -389,6 +389,36 @@ button:disabled {
   position: relative;
 }
 
+.command-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px 6px;
+  font-size: 12px;
+}
+
+.command-buttons .command-buttons-edit {
+  margin-left: auto;
+  color: #57606a;
+}
+
+.command-edit {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+}
+
+.command-edit input {
+  width: 8em;
+}
+
+.command-edit textarea {
+  width: 14em;
+  font-family: var(--mono);
+  font-size: 12px;
+  resize: vertical;
+}
+
 .prompt-label {
   line-height: var(--row);
   color: #0969da;
@@ -571,6 +601,16 @@ button:disabled {
 
 .connect .card button {
   align-self: flex-start;
+}
+
+.connect .path-row {
+  display: flex;
+  gap: 4px;
+}
+
+.connect .path-row input {
+  flex: 1;
+  min-width: 0;
 }
 
 .connect .error {

@@ -21,14 +21,17 @@ pub struct LaunchedKernel {
 }
 
 impl LaunchedKernel {
-    /// Starts `soar -l -p port` (on a free port if none is given) and waits
+    /// Starts `soar -l -p port`. `soar_path` may name the program itself or
+    /// a Soar install folder (the program is then looked for in it, its
+    /// `bin` and its `out` folder). (on a free port if none is given) and waits
     /// until the kernel accepts connections.
     pub fn start(soar_path: &str, port: Option<u16>) -> Result<LaunchedKernel, AdapterError> {
         let port = match port {
             Some(p) => p,
             None => free_port()?,
         };
-        let mut child = Command::new(soar_path)
+        let program = resolve_program(soar_path);
+        let mut child = Command::new(&program)
             .arg("-l")
             .arg("-p")
             .arg(port.to_string())
@@ -81,6 +84,22 @@ impl Drop for LaunchedKernel {
     }
 }
 
+/// The program to run for `soar_path`: itself, unless it is a folder that
+/// holds Soar's command-line program (directly, or in `bin` or `out`).
+pub fn resolve_program(soar_path: &str) -> std::path::PathBuf {
+    let path = std::path::Path::new(soar_path);
+    if path.is_dir() {
+        let exe = if cfg!(windows) { "soar.exe" } else { "soar" };
+        for sub in ["", "bin", "out"] {
+            let candidate = path.join(sub).join(exe);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 fn free_port() -> Result<u16, AdapterError> {
     TcpListener::bind(("127.0.0.1", 0))
         .and_then(|l| l.local_addr())
@@ -95,6 +114,18 @@ mod tests {
     #[test]
     fn finds_a_free_port() {
         assert!(free_port().unwrap() > 0);
+    }
+
+    #[test]
+    fn finds_the_program_in_an_install_folder() {
+        let dir = std::env::temp_dir().join(format!("soar-install-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(if cfg!(windows) { "soar.exe" } else { "soar" });
+        std::fs::write(&exe, "").unwrap();
+        assert_eq!(resolve_program(dir.to_str().unwrap()), exe);
+        assert_eq!(resolve_program("soar"), std::path::PathBuf::from("soar"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

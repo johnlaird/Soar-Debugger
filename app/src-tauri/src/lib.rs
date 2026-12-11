@@ -26,6 +26,7 @@ async fn dap(message: Message, core: tauri::State<'_, Core>) -> Result<Vec<Messa
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let session = Session::new(std::sync::Arc::new(move |event: Message| {

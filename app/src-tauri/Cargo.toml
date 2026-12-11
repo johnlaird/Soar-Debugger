@@ -20,6 +20,7 @@ tauri-build = { version = "2.6", features = [] }
 soar-debugger-core.workspace = true
 serde_json.workspace = true
 tauri = { version = "~2.11", features = [] }
+tauri-plugin-dialog = "~2.7.3"
 
 [lints]
 workspace = true

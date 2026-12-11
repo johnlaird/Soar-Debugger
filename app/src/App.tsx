@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { pickPath, sourceCommand } from "./files";
+import { CommandButtons } from "./CommandButtons";
 import { ConnectPanel, type ConnectRequest } from "./ConnectPanel";
 import { Prompt } from "./Prompt";
 import { TraceView } from "./TraceView";
@@ -435,6 +437,17 @@ export function App({ transport }: { transport: Transport }) {
             <option value="5">5 preferences</option>
           </select>
         </div>
+        <button
+          type="button"
+          title="Choose a Soar file and source it into this agent"
+          onClick={() =>
+            void pickPath("soar-file", "Choose a Soar file to source").then((path) => {
+              if (path) runCommand(sourceCommand(path));
+            })
+          }
+        >
+          Source…
+        </button>
         <span className="decision">Decision {decision ?? "–"}</span>
         <span className="status" role="status" title={notice ?? undefined}>
           <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
@@ -525,6 +538,7 @@ export function App({ transport }: { transport: Transport }) {
               onSubmit={runCommand}
               complete={complete}
             />
+            <CommandButtons onRun={runCommand} />
           </>
         ) : (
           <p className="muted panel">The kernel has no agents. Create one with +.</p>
