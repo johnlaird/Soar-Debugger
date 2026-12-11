@@ -219,3 +219,75 @@ fn traced_run_speed() {
     }
     c.ok("disconnect", json!({}));
 }
+
+/// Stage 2 state views over SML: the goal stack, working memory with change
+/// marks, operator preferences, WME support and DAP variables.
+#[test]
+fn state_views_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/agents/water-jug-lookahead.soar"
+    );
+    let mut c = Client::new();
+    c.ok("initialize", json!({"adapterID": "soar"}));
+    c.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+    let first = c.ok("soar/state", json!({}));
+    assert_eq!(first["decision"], 0);
+
+    c.ok("soar/run", json!({"unit": "decision", "count": 5}));
+    c.wait_event("stopped", Duration::from_secs(20));
+    let s = c.ok("soar/state", json!({}));
+    assert_eq!(s["decision"], 5);
+    assert_eq!(s["since"], 0);
+    let stack = s["stack"].as_array().unwrap();
+    assert_eq!(stack.len(), 3, "{stack:?}");
+    assert_eq!(stack[1]["impasse"], "operator tie");
+    assert_eq!(stack[2]["impasse"], "operator no-change");
+    assert!(stack[1]["startDecision"].as_u64().is_some(), "{stack:?}");
+    let wmes = s["wmes"].as_array().unwrap();
+    assert!(
+        wmes.iter()
+            .any(|w| w["id"] == "S3" && w["attr"] == "superstate" && w["value"] == "S2")
+    );
+    assert!(wmes.iter().any(|w| w["id"] == "S1" && w["attr"] == "jug"));
+    assert!(!s["added"].as_array().unwrap().is_empty());
+
+    let p = c.ok("soar/preferences", json!({"state": "S3"}));
+    let candidates = p["candidates"].as_array().unwrap();
+    assert!(candidates.len() >= 2, "{p}");
+    assert!(
+        candidates.iter().any(|c| c["preferences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["kind"] == "rejects" && p["rule"].as_str().is_some())),
+        "{p}"
+    );
+
+    let support = c.ok("soar/wmeSupport", json!({"id": "S1"}));
+    assert!(
+        support["support"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["attr"] == "jug" && w["support"] == "O" && w["rule"].as_str().is_some()),
+        "{support}"
+    );
+
+    let frames = c.ok("stackTrace", json!({}));
+    assert_eq!(frames["totalFrames"], 3);
+    let top = frames["stackFrames"][2]["id"].clone();
+    let vars = c.ok("variables", json!({"variablesReference": top}));
+    assert!(
+        vars["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "^jug" && v["variablesReference"].as_i64().unwrap() > 0)
+    );
+    c.ok("disconnect", json!({"terminateDebuggee": true}));
+}

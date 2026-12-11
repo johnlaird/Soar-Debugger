@@ -11,6 +11,8 @@
 //!   search and export.
 //! - [`protocol`]: the client protocol, which follows the Debug Adapter
 //!   Protocol (DAP) message format with Content-Length framing.
+//! - [`state`]: working memory with change marks, the goal stack, operator
+//!   preferences, WME support and the task panel.
 //! - [`session`]: one client's session, which turns protocol requests into
 //!   adapter calls and kernel events into protocol events.
 //!
@@ -22,6 +24,7 @@ pub mod launch;
 pub mod protocol;
 pub mod session;
 pub mod sml;
+pub mod state;
 pub mod trace;
 
 /// Version of the core, as reported to clients in `initialize`.
