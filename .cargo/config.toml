@@ -1,4 +1,0 @@
-[net]
-# Use git itself for git dependencies, so its credentials (for the private
-# Soar-Lite repository) apply.
-git-fetch-with-cli = true

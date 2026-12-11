@@ -40,7 +40,7 @@ You need Rust (stable, 1.85 or later), Node.js 22 and, on Linux, the WebView lib
 sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 ```
 
-The core links Soar-Lite from its private repository (johnlaird/Soar-Lite-Rust), so cargo needs read access to it: `.cargo/config.toml` makes cargo fetch with `git`, so your usual GitHub credentials apply. CI uses the `SOAR_LITE_TOKEN` secret.
+The core links Soar-Lite from its public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml`.
 
 Then:
 
