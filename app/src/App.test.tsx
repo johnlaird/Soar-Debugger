@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The system file dialog: picks a file with a space in a Windows path.
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: () => Promise.resolve("C:\\My Agents\\count.soar"),
+}));
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "./App";
 import type { DapEvent, Message, Request, TraceRow, Transport, ViewSpec } from "./protocol";
@@ -551,9 +556,8 @@ describe("App", () => {
   it("steps back with embedded Soar-Lite, and goes back to a decision from the timeline", async () => {
     const core = fakeCore();
     render(<App transport={core} />);
-    fireEvent.change(await screen.findAllByPlaceholderText("/path/to/agent.soar").then((l) => l[1]!), {
-      target: { value: "/agents/count.soar" },
-    });
+    fireEvent.change(await screen.findByLabelText("Source file"), { target: { value: "/agents/count.soar" } });
+    expect((screen.getByRole("button", { name: "Start Soar-Rust" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Start Soar-Lite" }));
     await screen.findByText(/Soar-Lite 0.1 \(embedded\)/);
     const launch = core.requests.find((r) => r.command === "launch")!;
@@ -612,5 +616,49 @@ describe("App", () => {
     fireEvent.click(within(tabs).getByRole("tab", { name: "Reinforcement learning" }));
     await screen.findByRole("cell", { name: "rl*right" });
     expect(screen.getByRole("img", { name: "RL values over decisions" }).querySelector("polyline")).not.toBeNull();
+  });
+
+  it("sources a file picked with the dialog", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Source…" }));
+    await waitFor(() =>
+      expect(core.requests.some((r) => (r.arguments as { expression?: string }).expression === "source {C:/My Agents/count.soar}")).toBe(true),
+    );
+  });
+
+  it("runs, adds and keeps command buttons", async () => {
+    const core = await attached();
+    const bar = screen.getByRole("toolbar", { name: "Command buttons" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Edit buttons" }));
+    fireEvent.click(within(bar).getByRole("button", { name: "+ Add button" }));
+    const labels = within(bar).getAllByLabelText("Button label");
+    const commands = within(bar).getAllByLabelText("Button command");
+    fireEvent.change(labels[labels.length - 1]!, { target: { value: "Ops" } });
+    fireEvent.change(commands[commands.length - 1]!, { target: { value: "print <o>\nprint <s>" } });
+    fireEvent.click(within(bar).getByRole("button", { name: "Done" }));
+    expect(localStorage.getItem("soar-debugger.commandButtons")).toContain("Ops");
+    fireEvent.click(within(bar).getByRole("button", { name: "Ops" }));
+    await waitFor(() => {
+      const sent = core.requests.map((r) => (r.arguments as { expression?: string }).expression);
+      expect(sent).toContain("print <o>");
+      expect(sent).toContain("print <s>");
+    });
+  });
+
+  it("changes and saves the background, fonts and font size", async () => {
+    await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
+    const menu = screen.getByRole("dialog", { name: "Appearance" });
+    fireEvent.click(within(menu).getByRole("button", { name: "Light rust" }));
+    fireEvent.change(within(menu).getByLabelText("Font size"), { target: { value: "16" } });
+    const root = document.documentElement.style;
+    expect(root.getPropertyValue("--canvas")).toBe("#ebcdb9");
+    expect(root.fontSize).toBe("16px");
+    expect(JSON.parse(localStorage.getItem("soar-debugger.appearance")!)).toMatchObject({
+      background: "Light rust",
+      fontSize: 16,
+    });
+    fireEvent.click(within(menu).getByRole("button", { name: "Reset to defaults" }));
+    expect(root.fontSize).toBe("13px");
   });
 });

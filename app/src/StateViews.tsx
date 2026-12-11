@@ -3,6 +3,7 @@
 // selection, shared with the trace.
 
 import { useEffect, useMemo, useState } from "react";
+import { pickPath } from "./files";
 import type { CoreClient } from "./protocol";
 import {
   isIdentifier,
@@ -178,6 +179,19 @@ export function TaskPanel({
           value={path}
           onChange={(e) => setPath(e.target.value)}
         />
+        <button
+          type="button"
+          onClick={() =>
+            void pickPath("json", "Choose a task panel conventions file").then((p) => {
+              if (p) {
+                setPath(p);
+                load(p);
+              }
+            })
+          }
+        >
+          Browse…
+        </button>
         <button type="button" onClick={() => load(path.trim() || null)}>
           Load
         </button>

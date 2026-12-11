@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { pickPath, soarPath } from "./files";
 
 const SETTINGS_KEY = "soar-debugger.connect";
 
@@ -32,9 +33,10 @@ interface Props {
 
 /**
  * Shown until the debugger is attached: attach to a kernel that listens for
- * SML connections (an environment, or the Java debugger's kernel), start a
- * kernel with Soar's `soar` program, run Soar-Lite inside the debugger (which
- * can step back), or try the debugger on a fake kernel.
+ * SML connections (an environment, or the Java debugger's kernel), run
+ * Soar-Lite inside the debugger (which can step back), start CSoar (Soar
+ * 9.6's `soar` program), or try the debugger on a fake kernel. Soar-Rust has
+ * a place here but cannot be started yet.
  */
 export function ConnectPanel({ busy, error, onConnect }: Props) {
   const [s, setS] = useState<ConnectSettings>(load);
@@ -52,14 +54,19 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
     e.preventDefault();
     onConnect({ command: "attach", args: { host: s.host.trim(), port: Number(s.port) } });
   };
+  const browse = async (what: "soar-file" | "program" | "folder", title: string) => {
+    const path = await pickPath(what, title);
+    if (path) update(what === "soar-file" ? { source: path } : { soarPath: path });
+  };
+
   const embed = (e: FormEvent) => {
     e.preventDefault();
-    const source = s.source.trim();
+    const source = soarPath(s.source);
     onConnect({ command: "launch", args: { kernel: "soar-lite", ...(source ? { source } : {}) } });
   };
   const launch = (e: FormEvent) => {
     e.preventDefault();
-    const source = s.source.trim();
+    const source = soarPath(s.source);
     onConnect({
       command: "launch",
       args: { soarPath: s.soarPath.trim(), ...(source ? { source } : {}) },
@@ -88,43 +95,61 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
           Attach
         </button>
       </form>
-      <form onSubmit={launch} className="card">
-        <h2>Start a kernel</h2>
-        <p className="muted">Runs Soar&apos;s command-line program with a listener and attaches to it.</p>
-        <label>
-          Soar program
-          <input value={s.soarPath} onChange={(e) => update({ soarPath: e.target.value })} />
-        </label>
-        <label>
-          Source file (optional)
+      <div className="card">
+        <h2>Agent to load</h2>
+        <p className="muted">Sourced into the kernel you start below. You can also load files later with Source….</p>
+        <div className="path-row">
           <input
+            aria-label="Source file"
             value={s.source}
-            placeholder="/path/to/agent.soar"
+            placeholder="none: start an empty agent"
             onChange={(e) => update({ source: e.target.value })}
           />
-        </label>
-        <button type="submit" disabled={busy}>
-          Start
-        </button>
-      </form>
+          <button type="button" onClick={() => void browse("soar-file", "Choose a Soar file to load")}>
+            Browse…
+          </button>
+        </div>
+      </div>
       <form onSubmit={embed} className="card">
-        <h2>Run Soar-Lite inside the debugger</h2>
+        <h2>Start Soar-Lite</h2>
         <p className="muted">
           Soar-Lite runs in the debugger itself and keeps snapshots, so you can step back to an earlier decision and
           continue from there.
         </p>
-        <label>
-          Source file (optional)
-          <input
-            value={s.source}
-            placeholder="/path/to/agent.soar"
-            onChange={(e) => update({ source: e.target.value })}
-          />
-        </label>
         <button type="submit" disabled={busy}>
           Start Soar-Lite
         </button>
       </form>
+      <form onSubmit={launch} className="card">
+        <h2>Start CSoar</h2>
+        <p className="muted">
+          Runs regular Soar 9.6 (its <code>soar</code> command-line program) with a listener and attaches to it. Pick
+          the program, or the Soar install folder; the debugger remembers it.
+        </p>
+        <div className="path-row">
+          <input
+            aria-label="Soar program or install folder"
+            value={s.soarPath}
+            onChange={(e) => update({ soarPath: e.target.value })}
+          />
+          <button type="button" onClick={() => void browse("program", "Choose Soar's soar program")}>
+            Program…
+          </button>
+          <button type="button" onClick={() => void browse("folder", "Choose the Soar install folder")}>
+            Folder…
+          </button>
+        </div>
+        <button type="submit" disabled={busy}>
+          Start CSoar
+        </button>
+      </form>
+      <div className="card">
+        <h2>Start Soar-Rust</h2>
+        <p className="muted">Soar-Rust is not available yet. This button will start it once it is.</p>
+        <button type="button" disabled title="Soar-Rust is not available yet">
+          Start Soar-Rust
+        </button>
+      </div>
       <div className="card">
         <h2>Try it</h2>
         <p className="muted">A fake kernel with one agent, for trying the debugger without Soar.</p>

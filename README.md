@@ -15,18 +15,17 @@ Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or s
 
 ## Using it
 
-The debugger opens on a connect panel with four choices:
+The [user manual](docs/manual/user-manual.md) explains the debugger in full, including the task panel and its conventions file.
 
-- **Attach to a running kernel**: any Soar 9.6 kernel that listens for SML connections (an environment, a program that creates its kernel with a listener, or the Java debugger's kernel), on port 12121 unless the kernel says otherwise. Soar-Lite works the same way once its SML server is ready.
-- **Start a kernel**: runs Soar's command-line program (`soar`, from a Soar 9.6 release or build) as `soar -l -p PORT`, attaches to it, and optionally sources an agent file. Disconnecting or closing the debugger stops it.
-- **Run Soar-Lite inside the debugger**: Soar-Lite linked into the debugger itself, which keeps snapshots of the agent (every 50 decisions, and whenever a run starts after a command changed it), so it can step back.
-- **Use the demo kernel**: a fake kernel with one agent, for trying the debugger without Soar.
+The debugger opens on a connect panel: pick an agent file (Browse…), then **Start Soar-Lite** (linked into the debugger, can step back), **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** (not available yet), **Attach to a running kernel** over SML, or **Use the demo kernel**.
 
 Then:
 
 - **Run controls**: step a phase, step a decision, run N decisions, run, stop; a watch-level menu; the decision counter and a running light.
 - **Stepping back** (embedded Soar-Lite only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
 - **Agents**: one tab per agent in the kernel; `+` creates another. Each agent has its own trace and prompt.
+- **Source…** in the toolbar picks a `.soar` file in the system dialog and sources it.
+- **Command buttons** below the prompt run Soar commands, like the Java debugger's; **Edit buttons** adds, edits and removes them, and they are kept between sessions.
 - **Interaction window**: commands typed at the prompt run in the selected agent and their output joins the trace. History persists across sessions (Up and Down, Ctrl+R to search). Tab completes command names, rule names (after `print`, `matches`, `excise` and similar) and identifiers seen in the trace. An `sp` with open braces continues on the next line, with highlighting and bracket matching. Commands typed while the agent runs wait for the next stop (except `stop-soar` and its aliases).
 - **Trace**: built from Soar's XML trace, one record per line. Lines fold by decision, by substate (a substate's whole search folds to one line), by phase and by firing; each line can also be folded by hand. Kind filters (decisions, phases, firings, WM changes, preferences, print, messages, commands) change the view, not the record. Search by text, rule, operator or identifier, with next and previous hits; a hit inside a fold unfolds it. Identifiers show their WMEs on hover and print on click; rule names in firings print the rule; `file.soar:12` locations in errors open the file. Export writes the visible trace to a text file in your home folder. Only the visible part of the trace is sent to the view, so long traces scroll like short ones.
 

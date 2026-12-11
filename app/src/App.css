@@ -1,6 +1,7 @@
 :root {
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--ui-font);
   font-size: 13px;
+  --ui-font: system-ui, -apple-system, "Segoe UI", sans-serif;
   color: #1f2328;
   background: #f6f8fa;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
@@ -197,7 +198,7 @@ button:disabled {
   gap: 4px 12px;
   padding: 4px 8px;
   border-bottom: 1px solid #d0d7de;
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 .trace-toolbar .group {
@@ -242,7 +243,7 @@ button:disabled {
   flex: 1;
   overflow: auto;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   position: relative;
 }
 
@@ -268,7 +269,7 @@ button:disabled {
   background: none;
   padding: 0;
   color: #57606a;
-  font-size: 10px;
+  font-size: calc(10 / 13 * 1rem);
 }
 
 .line .prefix {
@@ -372,7 +373,7 @@ button:disabled {
   border-radius: 4px;
   box-shadow: 0 4px 12px rgb(0 0 0 / 0.12);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   white-space: pre-wrap;
 }
 
@@ -385,8 +386,38 @@ button:disabled {
   border-top: 1px solid #d0d7de;
   padding: 6px 10px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   position: relative;
+}
+
+.command-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 10px 6px;
+  font-size: calc(12 / 13 * 1rem);
+}
+
+.command-buttons .command-buttons-edit {
+  margin-left: auto;
+  color: #57606a;
+}
+
+.command-edit {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+}
+
+.command-edit input {
+  width: 8em;
+}
+
+.command-edit textarea {
+  width: 14em;
+  font-family: var(--mono);
+  font-size: calc(12 / 13 * 1rem);
+  resize: vertical;
 }
 
 .prompt-label {
@@ -512,7 +543,7 @@ button:disabled {
   padding: 4px 10px;
   background: #fff8c5;
   border-top: 1px solid #d4a72c;
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 .notice span {
@@ -538,7 +569,7 @@ button:disabled {
 
 .connect h1 {
   grid-column: 1 / -1;
-  font-size: 18px;
+  font-size: calc(18 / 13 * 1rem);
   margin: 0;
 }
 
@@ -552,7 +583,7 @@ button:disabled {
 }
 
 .connect .card h2 {
-  font-size: 14px;
+  font-size: calc(14 / 13 * 1rem);
   margin: 0;
 }
 
@@ -573,6 +604,16 @@ button:disabled {
   align-self: flex-start;
 }
 
+.connect .path-row {
+  display: flex;
+  gap: 4px;
+}
+
+.connect .path-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 .connect .error {
   grid-column: 1 / -1;
   color: #cf222e;
@@ -585,7 +626,7 @@ button:disabled {
 }
 
 .panel h2 {
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: #57606a;
@@ -622,7 +663,7 @@ a.id.selected,
 }
 
 .panel h3 {
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   margin: 6px 0 2px;
   color: #57606a;
 }
@@ -663,7 +704,7 @@ a.id.selected,
 .task-section .summary {
   font-family: var(--mono);
   color: #57606a;
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   padding-left: 12px;
 }
 
@@ -671,7 +712,7 @@ a.id.selected,
   margin-left: 6px;
   padding: 0 4px;
   border-radius: 3px;
-  font-size: 11px;
+  font-size: calc(11 / 13 * 1rem);
   background: #eaeef2;
 }
 
@@ -718,13 +759,13 @@ a.id.selected,
 }
 
 .changes {
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 .wm-tree,
 .wm-tree ul {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 .wm-tree ul {
@@ -766,12 +807,12 @@ a.id.selected,
 .timetag {
   color: #afb8c1;
   margin-left: 6px;
-  font-size: 10px;
+  font-size: calc(10 / 13 * 1rem);
 }
 
 .support {
   margin-left: 6px;
-  font-size: 10px;
+  font-size: calc(10 / 13 * 1rem);
   padding: 0 3px;
   border-radius: 3px;
   background: #ddf4ff;
@@ -797,13 +838,13 @@ a.id.selected,
 
 .pattern-hits {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   margin-bottom: 4px;
 }
 
 .wm-graph {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: calc(11 / 13 * 1rem);
 }
 
 .wm-graph line {
@@ -812,7 +853,7 @@ a.id.selected,
 
 .wm-graph .edge text {
   fill: #0550ae;
-  font-size: 10px;
+  font-size: calc(10 / 13 * 1rem);
 }
 
 .wm-graph .edge.added line {
@@ -846,7 +887,7 @@ a.id.selected,
 .prefs table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 .prefs th {
@@ -1038,7 +1079,7 @@ a.id.selected,
   display: inline-block;
   padding: 0 6px;
   border-radius: 9px;
-  font-size: 11px;
+  font-size: calc(11 / 13 * 1rem);
   border: 1px solid #d0d7de;
   background: #f6f8fa;
 }
@@ -1083,7 +1124,7 @@ a.id.selected,
   text-transform: none;
   letter-spacing: 0;
   color: #1f2328;
-  font-size: 13px;
+  font-size: 1rem;
 }
 
 .rule-head .end {
@@ -1205,7 +1246,7 @@ table.bindings-table {
 }
 
 .history-chart .tick {
-  font-size: 11px;
+  font-size: calc(11 / 13 * 1rem);
   fill: #8c959f;
 }
 
@@ -1254,7 +1295,7 @@ label.check {
 .timeline-plot svg {
   display: block;
   cursor: crosshair;
-  font-size: 11px;
+  font-size: calc(11 / 13 * 1rem);
 }
 
 .timeline-plot .grid {
@@ -1363,7 +1404,7 @@ label.check {
 
 .breakpoints .bp-detail {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   color: #57606a;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1399,7 +1440,7 @@ label.check {
 }
 
 .muted.small {
-  font-size: 11px;
+  font-size: calc(11 / 13 * 1rem);
 }
 
 /* ---- Stage 5: memories layout ---- */
@@ -1455,12 +1496,12 @@ label.check {
 
 .memory-panel h4 {
   margin: 4px 0;
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   color: #59636e;
 }
 
 .small {
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 .module-off {
@@ -1506,7 +1547,7 @@ pre.episode,
 pre.explain-text {
   margin: 0;
   white-space: pre-wrap;
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
 }
 
 pre.explain-text {
@@ -1561,7 +1602,7 @@ pre.explain-text {
 }
 
 .line-chart .tick {
-  font-size: 10px;
+  font-size: calc(10 / 13 * 1rem);
   fill: #59636e;
 }
 
@@ -1647,12 +1688,12 @@ button.link.current {
 }
 
 .stat-value {
-  font-size: 18px;
+  font-size: calc(18 / 13 * 1rem);
   font-variant-numeric: tabular-nums;
 }
 
 .stat-label {
-  font-size: 12px;
+  font-size: calc(12 / 13 * 1rem);
   color: #59636e;
 }
 
@@ -1693,4 +1734,241 @@ button.link.current {
 .explanation,
 .cue-and-episode > div {
   min-width: 0;
+}
+
+/* ---- Depth and focus (visual polish) ----
+ * Restrained depth: panels sit as raised cards on a slightly darker
+ * canvas; buttons are bevelled (light top edge, soft shadow below) and
+ * press in when clicked; inputs are recessed. Flat controls (tabs, folds,
+ * links) stay flat so only things that act look pressable. Every control
+ * gets the same visible keyboard focus ring. The app has one, light,
+ * theme: color-scheme keeps native controls light under a dark system
+ * setting.
+ */
+
+:root {
+  color-scheme: light;
+  /* The background colours: set from the Appearance menu. */
+  --canvas: #e6eaef;
+  --chrome: #f3f5f7;
+  --tint: #fafbfc;
+  --edge: #c8d0d9;
+  --raise: 0 1px 2px rgb(31 35 40 / 0.08), 0 0 0 1px rgb(31 35 40 / 0.02);
+  --focus: #0969da;
+}
+
+.window {
+  gap: 6px;
+  padding: 6px;
+  background: var(--canvas);
+}
+
+.window > * {
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  box-shadow: var(--raise);
+}
+
+.timeline {
+  gap: 0;
+  background: #fff;
+}
+
+.timeline > * + * {
+  border-left: 1px solid #d8dee4;
+  box-shadow: inset 1px 0 0 #fff;
+}
+
+.toolbar {
+  background: linear-gradient(#ffffff, var(--chrome));
+  box-shadow:
+    inset 0 1px 0 #fff,
+    var(--raise);
+}
+
+button {
+  background: linear-gradient(#fbfcfd, #eff2f5);
+  border-color: #c4ccd5;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.9),
+    0 1px 1px rgb(31 35 40 / 0.06);
+  transition:
+    background-color 0.08s,
+    border-color 0.08s;
+}
+
+button:hover:not(:disabled) {
+  background: linear-gradient(#ffffff, #f3f5f8);
+  border-color: #a9b4c0;
+}
+
+button:active:not(:disabled) {
+  background: #e9edf1;
+  box-shadow: inset 0 1px 2px rgb(31 35 40 / 0.15);
+}
+
+button:disabled {
+  background: #f6f8fa;
+  box-shadow: none;
+}
+
+.layout-switch button[aria-selected="true"] {
+  background: linear-gradient(#e7f3ff, #d5ebff);
+  box-shadow: inset 0 1px 2px rgb(9 105 218 / 0.18);
+}
+
+.agent-tab,
+.agent-add,
+.line .fold,
+.notice button,
+.wm-tree .fold,
+.breakpoints .bp-list button,
+.lti-row .twisty,
+button.link,
+.agent-tab:hover,
+.agent-add:hover {
+  box-shadow: none;
+  background: none;
+}
+
+input,
+select,
+textarea {
+  border: 1px solid #c4ccd5;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: inset 0 1px 2px rgb(31 35 40 / 0.07);
+}
+
+.editor textarea {
+  border: none;
+  box-shadow: none;
+}
+
+/* The run controls read as one group: a shallow well. */
+.run-controls {
+  padding: 3px 4px;
+  border-radius: 6px;
+  background: rgb(31 35 40 / 0.035);
+  box-shadow: inset 0 1px 2px rgb(31 35 40 / 0.08);
+}
+
+/* Separators: an etched line (dark over light) under headings and toolbars. */
+.panel h2,
+.timeline-panel .panel-head {
+  padding-bottom: 4px;
+  border-bottom: 1px solid #d8dee4;
+  box-shadow: 0 1px 0 #fff;
+  margin-bottom: 6px;
+}
+
+.trace-toolbar {
+  background: linear-gradient(var(--tint), var(--chrome));
+}
+
+.prompt {
+  background: var(--tint);
+  border-top: 1px solid #d0d7de;
+  box-shadow: inset 0 1px 0 #fff;
+}
+
+.command-buttons {
+  background: var(--tint);
+}
+
+.connect .card {
+  background: #fff;
+  box-shadow: var(--raise);
+}
+
+.connect {
+  background: var(--canvas);
+}
+
+/* One visible focus ring for every control, shown for keyboard focus. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline-offset: 0;
+  border-color: var(--focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}
+
+.panel-head h2 {
+  border-bottom: none;
+  box-shadow: none;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
+/* ---- Appearance menu ---- */
+
+.appearance {
+  position: relative;
+}
+
+.appearance-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  width: 260px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #fff;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgb(31 35 40 / 0.18);
+}
+
+.appearance-menu label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #57606a;
+}
+
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.appearance-menu > div {
+  color: #57606a;
+}
+
+.swatches button {
+  width: 25px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.swatches button[aria-pressed="true"] {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.appearance-menu .muted {
+  font-size: calc(11 / 13 * 1rem);
+}
+
+/* The toolbar holds the Appearance menu: let it overflow, above the panels. */
+.window > .toolbar {
+  overflow: visible;
+  position: relative;
+  z-index: 10;
 }
