@@ -85,3 +85,47 @@ jobs:
             target/release/bundle/**/*-setup.exe
           if-no-files-found: error
           retention-days: 14
+
+  # Runs the core against a real Soar 9.6 kernel over SML.
+  soar-integration:
+    name: Soar 9.6 over SML
+    # Soar's own CI builds on 22.04; built on 24.04, Soar 9.6.5's semantic
+    # memory crashes the kernel.
+    runs-on: ubuntu-22.04
+    env:
+      SOAR_REF: releases/9.6.5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check out Soar
+        uses: actions/checkout@v5
+        with:
+          repository: SoarGroup/Soar
+          ref: ${{ env.SOAR_REF }}
+          path: soar
+
+      - name: Cache the Soar build
+        id: soar-cache
+        uses: actions/cache@v4
+        with:
+          path: soar/out
+          key: soar-${{ runner.os }}-${{ env.SOAR_REF }}-cli-ubuntu-22.04
+
+      - name: Build Soar
+        if: steps.soar-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev ninja-build
+          cmake -S soar -B soar-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCLI=ON
+          cmake --build soar-build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: SML integration test
+        env:
+          SOAR_BIN: ${{ github.workspace }}/soar/out/soar
+        run: |
+          test -x "$SOAR_BIN"
+          cargo test -p soar-debugger-core --test sml_soar -- --nocapture

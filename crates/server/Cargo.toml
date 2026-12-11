@@ -14,9 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 soar-debugger-core.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true

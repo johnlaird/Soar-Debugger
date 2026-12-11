@@ -1,67 +1,664 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The system file dialog: picks a file with a space in a Windows path.
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: () => Promise.resolve("C:\\My Agents\\count.soar"),
+}));
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "./App";
-import type { Message, Request, Transport } from "./protocol";
+import type { DapEvent, Message, Request, TraceRow, Transport, ViewSpec } from "./protocol";
 
 afterEach(cleanup);
+beforeEach(() => localStorage.clear());
 
-// A transport that answers like the core's fake kernel.
-function fakeCore(): Transport {
+interface FakeCore extends Transport {
+  requests: Request[];
+  emit(event: string, body?: Record<string, unknown>): void;
+}
+
+// A transport that answers like the core attached to its fake kernel, with
+// a simple trace: commands own their output; folding toggles hide children.
+function fakeCore(): FakeCore {
   let seq = 1;
   let decisions = 0;
-  return async (req: Request): Promise<Message[]> => {
-    const ok = (body?: Record<string, unknown>): Message => ({
-      type: "response",
-      seq: seq++,
-      request_seq: req.seq,
-      success: true,
-      command: req.command,
-      body,
-    });
-    switch (req.command) {
-      case "initialize":
-        return [ok({ soar: { coreVersion: "0.1.0", kernel: "Fake kernel" } })];
-      case "evaluate": {
-        const { expression } = req.arguments as { expression: string };
-        return [ok({ result: `fake: ${expression}` })];
-      }
-      case "next":
-        decisions += 1;
-        return [
-          ok(),
-          { type: "event", seq: seq++, event: "stopped", body: { soar: { decision: decisions } } },
-        ];
-      default:
-        return [ok()];
-    }
+  let breakpoints: Record<string, unknown>[] = [];
+  let listener: ((e: DapEvent) => void) | undefined;
+  const records: TraceRow[] = [];
+  const push = (kind: TraceRow["kind"], text: string, parent?: number) => {
+    const index = records.length;
+    records.push({ index, kind, text, decision: decisions, depth: 1, level: parent === undefined ? 0 : 1, parent });
+    return index;
   };
+  const event = (name: string, body?: Record<string, unknown>): DapEvent => ({
+    type: "event",
+    seq: seq++,
+    event: name,
+    body,
+  });
+  const core: FakeCore = {
+    requests: [],
+    emit(name, body) {
+      listener?.(event(name, body));
+    },
+    listen(onEvent) {
+      listener = onEvent;
+      return () => {
+        listener = undefined;
+      };
+    },
+    async send(req: Request): Promise<Message[]> {
+      core.requests.push(req);
+      const args = (req.arguments ?? {}) as Record<string, unknown>;
+      const ok = (body?: Record<string, unknown>): Message => ({
+        type: "response",
+        seq: seq++,
+        request_seq: req.seq,
+        success: true,
+        command: req.command,
+        body,
+      });
+      switch (req.command) {
+        case "initialize":
+          return [ok({ soar: { coreVersion: "0.1.0", kernel: null } })];
+        case "attach":
+          return [ok({ soar: { kernel: "Fake kernel", threads: [{ id: 1, name: "soar1" }] } })];
+        case "launch":
+          // Embedded Soar-Lite announces stepping back before it answers.
+          core.emit("capabilities", { capabilities: { supportsStepBack: true } });
+          return [ok({ soar: { kernel: "Soar-Lite 0.1 (embedded)", threads: [{ id: 1, name: "soar1" }] } })];
+        case "stepBack":
+        case "soar/restoreTo": {
+          decisions = req.command === "stepBack" ? decisions - 1 : (args.decision as number);
+          push("message", `--- Stepped back to decision ${decisions} ---`);
+          setTimeout(() => core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions } } }), 0);
+          return [ok({ decision: decisions })];
+        }
+        case "threads":
+          return [ok({ threads: [{ id: 1, name: "soar1" }] })];
+        case "evaluate": {
+          const expression = args.expression as string;
+          if (args.context === "repl") {
+            const c = push("command", expression);
+            push("output", `fake: ${expression}`, c);
+          }
+          return [ok({ result: `fake: ${expression}`, soar: { isError: false } })];
+        }
+        case "next": {
+          decisions += 1;
+          push("decision", `O: O${decisions} (wait)`);
+          setTimeout(() => {
+            core.emit("continued", { threadId: 1 });
+            core.emit("soar/traceChanged", { threadId: 1, length: records.length });
+            core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions } } });
+          }, 0);
+          return [ok()];
+        }
+        case "soar/trace": {
+          const view = (args.view ?? { kinds: [], fold: { toggled: [] } }) as ViewSpec;
+          const folded = new Set(view.fold.toggled);
+          const rows = records
+            .filter((r) => r.parent === undefined || !folded.has(r.parent))
+            .map((r) => {
+              const children = records.filter((c) => c.parent === r.index).length;
+              return {
+                ...r,
+                foldable: children > 0 || undefined,
+                hidden: folded.has(r.index) ? children : undefined,
+              };
+            });
+          const count = (args.count as number | undefined) ?? 200;
+          const start = (args.start as number | undefined) ?? Math.max(0, rows.length - count);
+          return [
+            ok({
+              total: rows.length,
+              length: records.length,
+              decision: decisions,
+              start,
+              rows: rows.slice(start, start + count),
+            }),
+          ];
+        }
+        case "soar/traceSearch": {
+          const query = args.query as string;
+          const hits = records.filter((r) => r.text.includes(query));
+          const index = hits[0]?.index ?? null;
+          return [ok({ index, ordinal: hits.length ? 1 : 0, total: hits.length, unfold: [], row: index })];
+        }
+        case "soar/state": {
+          const op = decisions > 0 ? [{ timetag: 100 + decisions, id: "S1", attr: "operator", value: `O${decisions}` }, { timetag: 200 + decisions, id: `O${decisions}`, attr: "name", value: "wait" }] : [];
+          return [
+            ok({
+              decision: decisions,
+              since: decisions > 0 ? decisions - 1 : undefined,
+              stack: [{ id: "S1", depth: 1, operator: decisions > 0 ? { id: `O${decisions}`, name: "wait" } : undefined }],
+              wmes: [
+                { timetag: 1, id: "S1", attr: "io", value: "I1" },
+                { timetag: 2, id: "S1", attr: "type", value: "state" },
+                { timetag: 3, id: "I1", attr: "output-link", value: "I3" },
+                { timetag: 4, id: "S1", attr: "desired", value: "D1" },
+                { timetag: 5, id: "D1", attr: "achieved", value: "yes" },
+                ...op,
+              ],
+              added: decisions > 0 ? [100 + decisions, 200 + decisions] : [],
+              removed: decisions > 1 ? [{ timetag: 99 + decisions, id: "S1", attr: "operator", value: `O${decisions - 1}` }] : [],
+            }),
+          ];
+        }
+        case "soar/preferences":
+          return [
+            ok({
+              state: args.state,
+              candidates: decisions > 0 ? [{ id: `O${decisions}`, name: "wait", preferences: [{ kind: "acceptables", value: "+", support: "I", rule: "fake*propose*wait" }] }] : [],
+            }),
+          ];
+        case "soar/wmeSupport":
+          return [ok({ id: args.id, support: [{ id: "S1", attr: "desired", value: "D1", support: "O", rule: "fake*apply*init" }] })];
+        case "soar/taskPanel":
+          return [ok({ sections: [{ label: "Desireds", items: [{ state: "S1", value: "D1", summary: "^achieved yes", marks: ["achieved"] }] }] })];
+        case "soar/rules":
+          return [
+            ok({
+              rules: [
+                { name: "wj*propose*fill", kind: "user", role: "propose", file: "/agents/wj.soar", line: 3, firings: 2 },
+                { name: "wj*detect*goal", kind: "user", role: "other", file: "/agents/wj.soar", line: 12, firings: 0 },
+                { name: "selection*elaborate*x", kind: "default", role: "elaborate", file: "/lib/selection.soar", line: 1, firings: 1 },
+              ],
+            }),
+          ];
+        case "soar/rule": {
+          const failing = args.name === "wj*detect*goal";
+          return [
+            ok({
+              name: args.name,
+              text: `sp {${args.name as string}\n    (state <s> ^jug <j>)\n    -->\n    (halt)\n}`,
+              file: "/agents/wj.soar",
+              line: failing ? 12 : 3,
+              source: `sp {${args.name as string}\n   (state <s> ^jug <j>)\n-->\n   (halt)}`,
+              firings: failing ? 0 : 2,
+              breakpoint: false,
+              history: failing ? [] : [{ decision: 1, index: 0, depth: 1 }, { decision: 3, index: 1, depth: 1 }],
+              matches: failing
+                ? {
+                    complete: 0,
+                    matched: 1,
+                    total: 2,
+                    instantiations: [],
+                    conditions: [
+                      { kind: "condition", text: "(state <s> ^jug <j>)", count: 2, depth: 0 },
+                      {
+                        kind: "condition",
+                        text: "(<j> ^contents 1)",
+                        count: 0,
+                        failing: true,
+                        depth: 0,
+                        right: [{ timetag: 40, id: "J2", attr: "contents", value: "0" }],
+                      },
+                    ],
+                  }
+                : {
+                    complete: 1,
+                    matched: 1,
+                    total: 1,
+                    conditions: [{ kind: "condition", text: "(state <s> ^jug <j>)", count: 1, depth: 0 }],
+                    instantiations: [{ wmes: [{ timetag: 9, id: "S1", attr: "jug", value: "J1" }], bindings: { "<s>": "S1", "<j>": "J1", "<e*1>": "5" } }],
+                  },
+            }),
+          ];
+        }
+        case "soar/whyNot":
+          return [
+            ok({
+              pattern: args.pattern,
+              inMemory: [],
+              more: 0,
+              candidates: [{ rule: "wj*apply*fill", action: "(<j> ^contents <v>)", exact: false, matched: 1, total: 3, complete: 0, failing: "(<s> ^operator <o>)" }],
+            }),
+          ];
+        case "soar/ruleEdit":
+          return [ok({ name: "wj*detect*goal", output: "#*", written: args.writeToFile ? "/agents/wj.soar" : null })];
+        case "completions": {
+          const text = (args.text as string).slice(0, (args.column as number) - 1);
+          const commands = ["matches", "print", "run"].filter((c) => c.startsWith(text));
+          return [ok({ targets: commands.map((label) => ({ label, start: 0, length: text.length })) })];
+        }
+        case "soar/history": {
+          const records = Array.from({ length: decisions }, (_, i) => ({
+            decision: i + 1,
+            traceIndex: i,
+            lines: [{ depth: 1, kind: "operator", id: `O${i + 1}`, name: "wait" }],
+            firings: 2,
+            changes: 6,
+            outputs: i === 1 ? ["move"] : undefined,
+            hits: i === 1 ? [1] : undefined,
+            memory: i === 0 ? ["smem query"] : undefined,
+            wmSize: 10 + i,
+          }));
+          return [
+            ok({
+              recording: true,
+              path: "/tmp/x.events",
+              size: 100,
+              current: decisions,
+              first: decisions ? 1 : 0,
+              last: decisions,
+              from: decisions ? 1 : 0,
+              to: decisions,
+              gaps: [],
+              stackAtStart: [{ id: "S1", depth: 1 }],
+              records,
+            }),
+          ];
+        }
+        case "soar/setBreakpoints": {
+          const list = (args.breakpoints as Record<string, unknown>[]).map((b, i) => ({ ...b, id: i + 1, hits: 0 }));
+          breakpoints = list;
+          return [ok({ breakpoints: list })];
+        }
+        case "soar/breakpoints":
+          return [ok({ breakpoints })];
+        case "soar/modules":
+          return [
+            ok({
+              smem: { available: true, enabled: true },
+              epmem: { available: false },
+              rl: { available: true, enabled: true },
+              chunking: { available: true, enabled: false, mode: "never" },
+            }),
+          ];
+        case "soar/smem":
+          return [
+            ok({
+              command: "print @",
+              nodes: [
+                { id: "@2", wmes: [["name", "alpha"], ["next", "@1"]], activation: 1 },
+                { id: "@1", wmes: [["name", "beta"]] },
+              ],
+              total: 2,
+              messages: [],
+              links: [],
+            }),
+          ];
+        case "soar/rl":
+          return [
+            ok({
+              values: [{ rule: "rl*right", value: 0.5, updates: 3 }],
+              series: [
+                { decision: 1, values: [["rl*right", 0]] },
+                { decision: 3, values: [["rl*right", 0.5]] },
+              ],
+            }),
+          ];
+        case "soar/stats":
+          return [
+            ok({
+              agent: "soar1",
+              savedAt: 0,
+              label: "",
+              sources: [],
+              stats: { decisions, firings: 2 * decisions, elaborations: 0, wmeChanges: 0, wmCurrent: 7, wmMean: 7, wmMax: 7, kernelTime: 0.01, totalTime: 0.01, phases: { input: 0, propose: 0.001, decide: 0, apply: 0.002, output: 0 } },
+              outcome: "stopped",
+              reason: "",
+              topRules: [["fake*propose*wait", decisions]],
+              chunksLearned: 0,
+            }),
+          ];
+        case "soar/runSummaries":
+          return [ok({ directory: "/home/u/.soar-debugger/runs", summaries: [] })];
+        case "soar/saveRunSummary":
+          return [ok({ path: "/home/u/.soar-debugger/runs/soar1-1.json" })];
+        default:
+          return [ok()];
+      }
+    },
+  };
+  return core;
+}
+
+async function attached() {
+  const core = fakeCore();
+  render(<App transport={core} />);
+  fireEvent.click(await screen.findByText("Use the demo kernel"));
+  await screen.findByText(/Fake kernel/);
+  return core;
+}
+
+function prompt() {
+  return screen.getByLabelText("soar1>") as HTMLTextAreaElement;
+}
+
+function type(text: string) {
+  fireEvent.change(prompt(), { target: { value: text, selectionStart: text.length } });
+}
+
+function evaluated(core: FakeCore) {
+  return core.requests
+    .filter((r) => r.command === "evaluate")
+    .map((r) => (r.arguments as { expression: string }).expression);
 }
 
 describe("App", () => {
-  it("shows the kernel and core version after initialize", async () => {
-    render(<App transport={fakeCore()} />);
-    expect(await screen.findByText("Fake kernel · core 0.1.0")).toBeTruthy();
-  });
-
-  it("sends a typed command and shows its output in the trace", async () => {
-    render(<App transport={fakeCore()} />);
-    const input = screen.getByLabelText("soar1>");
-    fireEvent.change(input, { target: { value: "print s1" } });
-    fireEvent.submit(input.closest("form")!);
-    expect(await screen.findByText("fake: print s1")).toBeTruthy();
-  });
-
-  it("steps a decision and updates the counter", async () => {
-    render(<App transport={fakeCore()} />);
-    fireEvent.click(screen.getByText("Step decision"));
-    await waitFor(() => expect(screen.getByText("Decision 1")).toBeTruthy());
+  it("offers to connect, then shows the kernel", async () => {
+    await attached();
+    expect(screen.getByText(/Stopped · Fake kernel · core 0.1.0/)).toBeTruthy();
   });
 
   it("reports when there is no core", async () => {
-    const offline: Transport = async () => {
-      throw new Error("not connected");
+    const offline: Transport = {
+      send: async () => {
+        throw new Error("not connected");
+      },
+      listen: () => () => {},
     };
     render(<App transport={offline} />);
     expect(await screen.findByText(/Not connected/)).toBeTruthy();
+  });
+
+  it("sends a typed command and shows its output in the trace", async () => {
+    const core = await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    expect(await screen.findByText("fake: print s1")).toBeTruthy();
+    expect(evaluated(core)).toEqual(["print s1"]);
+  });
+
+  it("steps a decision and updates the counter", async () => {
+    await attached();
+    fireEvent.click(screen.getByText("Step decision"));
+    await waitFor(() => expect(screen.getByText("Decision 1")).toBeTruthy());
+    expect((await screen.findAllByText("O1")).length).toBeGreaterThan(0);
+  });
+
+  it("keeps an unfinished sp open for more lines", async () => {
+    const core = await attached();
+    type("sp {test (state <s> ^superstate nil)");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    expect(evaluated(core)).toEqual([]);
+    type("sp {test (state <s> ^superstate nil) --> (write hi)}");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await waitFor(() => expect(evaluated(core)).toHaveLength(1));
+  });
+
+  it("recalls history with the up arrow", async () => {
+    await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await screen.findByText("fake: print s1");
+    fireEvent.keyDown(prompt(), { key: "ArrowUp" });
+    expect(prompt().value).toBe("print s1");
+    expect(JSON.parse(localStorage.getItem("soar-debugger.history")!)).toEqual(["print s1"]);
+  });
+
+  it("completes a command with Tab", async () => {
+    await attached();
+    type("ma");
+    fireEvent.keyDown(prompt(), { key: "Tab" });
+    await waitFor(() => expect(prompt().value).toBe("matches "));
+  });
+
+  it("queues commands typed during a run until it stops", async () => {
+    const core = await attached();
+    act(() => core.emit("continued", { threadId: 1 }));
+    await screen.findByText(/Running/);
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    expect(await screen.findByText("1 queued")).toBeTruthy();
+    expect(evaluated(core)).toEqual([]);
+    act(() => core.emit("stopped", { reason: "pause", soar: { decisions: { "1": 5 } } }));
+    await waitFor(() => expect(evaluated(core)).toEqual(["print s1"]));
+    expect(screen.getByText("Decision 5")).toBeTruthy();
+  });
+
+  it("folds a command's output", async () => {
+    const core = await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await screen.findByText("fake: print s1");
+    fireEvent.click(screen.getByLabelText("Fold line"));
+    await waitFor(() => expect(screen.queryByText("fake: print s1")).toBeNull());
+    const last = core.requests.filter((r) => r.command === "soar/trace").at(-1);
+    expect((last?.arguments as { view: ViewSpec }).view.fold.toggled).toEqual([0]);
+  });
+
+  it("searches the trace", async () => {
+    await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await screen.findByText("fake: print s1");
+    fireEvent.change(screen.getByLabelText("Search trace"), { target: { value: "fake" } });
+    fireEvent.submit(screen.getByLabelText("Search trace").closest("form")!);
+    expect(await screen.findByText("1 of 1")).toBeTruthy();
+  });
+
+  it("shows the goal stack, task panel and working memory with change marks", async () => {
+    const core = await attached();
+    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    await waitFor(() => expect(stack.textContent).toContain("S1"));
+    const task = screen.getByRole("region", { name: "Task panel" });
+    await waitFor(() => expect(task.textContent).toContain("achieved"));
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await waitFor(() => expect(stack.textContent).toContain("O1 (wait)"));
+    const inspector = screen.getByRole("region", { name: "Inspector" });
+    await waitFor(() => expect(inspector.querySelector(".wme.added")?.textContent).toContain("^operator"));
+    // Support of the root's WMEs, from soar/wmeSupport.
+    await waitFor(() => expect(inspector.querySelector(".support-o")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await waitFor(() => expect(inspector.querySelector(".wme.removed")?.textContent).toContain("O1"));
+    expect(core.requests.some((r) => r.command === "soar/state")).toBe(true);
+  });
+
+  it("links the selection: an operator opens its preferences; a pattern finds WMEs", async () => {
+    await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    await waitFor(() => expect(stack.textContent).toContain("O1"));
+    fireEvent.click(within(stack).getByText("O1"));
+    const inspector = screen.getByRole("region", { name: "Inspector" });
+    await waitFor(() => expect(inspector.textContent).toContain("fake*propose*wait"));
+    fireEvent.click(within(inspector).getByRole("tab", { name: "Working memory" }));
+    fireEvent.change(within(inspector).getByLabelText("WME pattern"), { target: { value: "(<s> ^desired.achieved <a>)" } });
+    fireEvent.click(within(inspector).getByText("Find"));
+    expect(inspector.textContent).toContain("1 matching WMEs");
+    // Clicking an identifier selects it everywhere: the inspector roots there.
+    fireEvent.click(within(stack).getByText("S1"));
+    await waitFor(() => expect(inspector.querySelector(".wm-tools .id")?.textContent).toBe("S1"));
+  });
+
+  it("browses rules, shows the failing condition, why-not and edits a rule", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("tab", { name: "Rules" }));
+    const browser = await screen.findByRole("region", { name: "Rule browser" });
+    await waitFor(() => expect(browser.textContent).toContain("3 rules · 2 files"));
+    expect(browser.textContent).toContain("selection.soar (default rules)");
+    // Filter to rules that never fired.
+    fireEvent.click(within(browser).getByRole("button", { name: "never fired" }));
+    expect(within(browser).queryByText("wj*propose*fill")).toBeNull();
+    fireEvent.click(within(browser).getByText("wj*detect*goal"));
+    const view = screen.getByRole("region", { name: "Rule view" });
+    await waitFor(() => expect(view.textContent).toContain("Does not match: condition 2 has no match"));
+    expect(view.querySelector("tr.failing")?.textContent).toContain("(J2 ^contents 0)");
+    expect(view.textContent).toContain("wj.soar : 12");
+
+    // Why-not lists rules that could make the WME, with how far they match.
+    fireEvent.change(within(browser).getByLabelText("Why-not pattern"), { target: { value: "(J2 ^contents 1)" } });
+    fireEvent.submit(within(browser).getByLabelText("Why-not pattern"));
+    await waitFor(() => expect(browser.textContent).toContain("1 of 3"));
+
+    // Edit in place and save to the file.
+    fireEvent.click(within(view).getByRole("button", { name: "Edit" }));
+    const text = within(view).getByLabelText("Rule text") as HTMLTextAreaElement;
+    expect(text.value).toContain("(halt)}");
+    fireEvent.change(text, { target: { value: text.value.replace("(halt)", "(write done)") } });
+    fireEvent.click(within(view).getByRole("button", { name: "Enter and save to file" }));
+    await waitFor(() => expect(screen.getByRole("note").textContent).toContain("saved to /agents/wj.soar"));
+    const edit = core.requests.find((r) => r.command === "soar/ruleEdit");
+    expect(edit?.arguments).toMatchObject({ writeToFile: true, text: expect.stringContaining("(write done)") as unknown });
+  });
+
+  it("opens a rule from the preferences with its bindings and history", async () => {
+    await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    await waitFor(() => expect(stack.textContent).toContain("O1"));
+    fireEvent.click(within(stack).getByText("O1"));
+    const inspector = screen.getByRole("region", { name: "Inspector" });
+    await waitFor(() => expect(inspector.textContent).toContain("fake*propose*wait"));
+    fireEvent.click(within(inspector).getByText("fake*propose*wait"));
+    const view = await screen.findByRole("region", { name: "Rule view" });
+    await waitFor(() => expect(view.textContent).toContain("Matches now: 1 instantiation."));
+    const bindings = screen.getByRole("region", { name: "Instantiations" });
+    expect(bindings.textContent).toContain("<j>");
+    expect(bindings.textContent).not.toContain("<e*1>");
+    const history = screen.getByRole("region", { name: "Firing history" });
+    expect(history.querySelectorAll("rect.bar")).toHaveLength(2);
+    // A bar goes back to the trace at that firing.
+    fireEvent.click(history.querySelector("rect.bar")!);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Rule view" })).toBeNull());
+    expect(screen.getByRole("tab", { name: "Run" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows the timeline, looks back at an earlier decision and adds a breakpoint", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 1");
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 2");
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 3");
+    const timeline = screen.getByRole("region", { name: "Decision timeline" });
+    await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(3));
+    expect(timeline.querySelector(".output-mark")).not.toBeNull();
+    expect(timeline.querySelector(".hit-mark")).not.toBeNull();
+
+    // Click the first column: look back at decision 1.
+    const svg = timeline.querySelector("svg")!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 100, width: 800, height: 100, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(svg, { clientX: 70 });
+    await screen.findByText(/Looking back at decision 1\./);
+    await waitFor(() =>
+      expect(core.requests.some((r) => r.command === "soar/state" && (r.arguments as { decision?: number }).decision === 1)).toBe(true),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "1 ▶" }));
+    await screen.findByText(/Looking back at decision 2\./);
+    fireEvent.click(screen.getByRole("button", { name: "Return to now" }));
+    await waitFor(() => expect(screen.queryByText(/Looking back/)).toBeNull());
+
+    // Add an operator breakpoint; it is sent to the core and saved.
+    const panel = screen.getByRole("region", { name: "Breakpoints" });
+    fireEvent.click(within(panel).getByRole("button", { name: "+ Add" }));
+    fireEvent.change(within(panel).getByLabelText(/operator name/), { target: { value: "go-to" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Add" }));
+    await within(panel).findByText("go-to");
+    const sent = core.requests.filter((r) => r.command === "soar/setBreakpoints").pop()!;
+    expect((sent.arguments as { breakpoints: { name: string }[] }).breakpoints[0]?.name).toBe("go-to");
+    expect(localStorage.getItem("soar-debugger.breakpoints")).toContain("go-to");
+  });
+
+  it("steps back with embedded Soar-Lite, and goes back to a decision from the timeline", async () => {
+    const core = fakeCore();
+    render(<App transport={core} />);
+    fireEvent.change(await screen.findByLabelText("Source file"), { target: { value: "/agents/count.soar" } });
+    expect((screen.getByRole("button", { name: "Start Soar-Rust" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Start Soar-Lite" }));
+    await screen.findByText(/Soar-Lite 0.1 \(embedded\)/);
+    const launch = core.requests.find((r) => r.command === "launch")!;
+    expect(launch.arguments).toEqual({ kernel: "soar-lite", source: "/agents/count.soar" });
+    expect(screen.queryByRole("button", { name: "Re-run to here (init-soar)" })).toBeNull();
+
+    for (const d of [1, 2, 3]) {
+      fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+      await screen.findByText(`Decision ${d}`);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "◀ Step back" }));
+    await screen.findByText("Decision 2");
+
+    const timeline = screen.getByRole("region", { name: "Decision timeline" });
+    await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(2));
+    const svg = timeline.querySelector("svg")!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 100, width: 800, height: 100, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(svg, { clientX: 70 });
+    await screen.findByText(/Looking back at decision 1\./);
+    fireEvent.click(screen.getByRole("button", { name: "Go back to here" }));
+    await screen.findByText("Decision 1");
+    const restore = core.requests.find((r) => r.command === "soar/restoreTo")!;
+    expect((restore.arguments as { decision: number }).decision).toBe(1);
+    await waitFor(() => expect(screen.queryByText(/Looking back/)).toBeNull());
+  });
+
+  it("shows memories, RL values and statistics, and saves a run summary", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 1");
+    const timeline = screen.getByRole("region", { name: "Decision timeline" });
+    await waitFor(() => expect(timeline.querySelector(".memory-mark")).not.toBeNull());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Memories" }));
+    const tabs = screen.getByRole("tablist", { name: "Memories" });
+    await within(tabs).findByRole("tab", { name: "Semantic memory" });
+    // No episodic memory in this kernel; chunking is there but off.
+    expect(within(tabs).queryByRole("tab", { name: /Episodic/ })).toBeNull();
+    expect(within(tabs).getByRole("tab", { name: /Chunking/ }).textContent).toContain("(off)");
+
+    // Statistics first: cards, firings per rule, and saving a summary.
+    await screen.findByText("Rule firings");
+    expect(screen.getAllByText("fake*propose*wait").length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText("Run label"), { target: { value: "v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save run summary" }));
+    await screen.findByText(/Run summary saved to/);
+    expect(core.requests.find((r) => r.command === "soar/saveRunSummary")?.arguments).toMatchObject({ label: "v1" });
+
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Semantic memory" }));
+    const tree = await screen.findByRole("tree", { name: "Long-term identifiers" });
+    // @1 is reached from @2, so only @2 is a root; unfold it.
+    expect(within(tree).getAllByRole("treeitem")).toHaveLength(1);
+    fireEvent.click(within(tree).getByRole("button", { name: "Unfold" }));
+    expect(within(tree).getByText("beta")).toBeTruthy();
+
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Reinforcement learning" }));
+    await screen.findByRole("cell", { name: "rl*right" });
+    expect(screen.getByRole("img", { name: "RL values over decisions" }).querySelector("polyline")).not.toBeNull();
+  });
+
+  it("sources a file picked with the dialog", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Source…" }));
+    await waitFor(() =>
+      expect(core.requests.some((r) => (r.arguments as { expression?: string }).expression === "source {C:/My Agents/count.soar}")).toBe(true),
+    );
+  });
+
+  it("runs, adds and keeps command buttons", async () => {
+    const core = await attached();
+    const bar = screen.getByRole("toolbar", { name: "Command buttons" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Edit buttons" }));
+    fireEvent.click(within(bar).getByRole("button", { name: "+ Add button" }));
+    const labels = within(bar).getAllByLabelText("Button label");
+    const commands = within(bar).getAllByLabelText("Button command");
+    fireEvent.change(labels[labels.length - 1]!, { target: { value: "Ops" } });
+    fireEvent.change(commands[commands.length - 1]!, { target: { value: "print <o>\nprint <s>" } });
+    fireEvent.click(within(bar).getByRole("button", { name: "Done" }));
+    expect(localStorage.getItem("soar-debugger.commandButtons")).toContain("Ops");
+    fireEvent.click(within(bar).getByRole("button", { name: "Ops" }));
+    await waitFor(() => {
+      const sent = core.requests.map((r) => (r.arguments as { expression?: string }).expression);
+      expect(sent).toContain("print <o>");
+      expect(sent).toContain("print <s>");
+    });
+  });
+
+  it("changes and saves the background, fonts and font size", async () => {
+    await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
+    const menu = screen.getByRole("dialog", { name: "Appearance" });
+    fireEvent.click(within(menu).getByRole("button", { name: "Light rust" }));
+    fireEvent.change(within(menu).getByLabelText("Font size"), { target: { value: "16" } });
+    const root = document.documentElement.style;
+    expect(root.getPropertyValue("--canvas")).toBe("#ebcdb9");
+    expect(root.fontSize).toBe("16px");
+    expect(JSON.parse(localStorage.getItem("soar-debugger.appearance")!)).toMatchObject({
+      background: "Light rust",
+      fontSize: 16,
+    });
+    fireEvent.click(within(menu).getByRole("button", { name: "Reset to defaults" }));
+    expect(root.fontSize).toBe("13px");
   });
 });

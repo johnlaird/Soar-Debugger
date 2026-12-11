@@ -1,0 +1,83 @@
+# Test agent for stage 5: semantic and episodic memory, RL and chunking.
+# A tie between two "pick" operators is resolved in a substate, which
+# learns a chunk; then RL rules choose between "left" and "right" moves,
+# rewarded on every "right", until count reaches 8. Picking stores alpha
+# -> beta in semantic memory, and alpha is then retrieved.
+
+# The test turns the memories on (see memories_and_learning_over_sml):
+# smem --enable, epmem trigger dc, epmem --enable, rl learning on, chunk always.
+# (Not smem --add: in Soar 9.6.5 it can crash the kernel over SML.)
+
+sp {propose*pick
+   (state <s> ^superstate nil -^picked)
+-->
+   (<s> ^operator <o1> + ^operator <o2> +)
+   (<o1> ^name pick ^value a)
+   (<o2> ^name pick ^value b)}
+
+sp {tie*prefer-a
+   (state <s> ^impasse tie ^superstate <ss> ^item <o>)
+   (<o> ^value a)
+-->
+   (<ss> ^operator <o> >)}
+
+sp {apply*pick
+   (state <s> ^operator <o>)
+   (<o> ^name pick ^value <v>)
+-->
+   (<s> ^picked <v> ^count 0)}
+
+sp {apply*pick*store
+   (state <s> ^operator.name pick ^smem.command <c>)
+-->
+   (<c> ^store <a> <b>)
+   (<a> ^name alpha ^next <b>)
+   (<b> ^name beta ^value 2)}
+
+sp {retrieve*alpha
+   (state <s> ^superstate nil ^picked ^smem.command <c>)
+-->
+   (<c> ^query <q>)
+   (<q> ^name alpha)}
+
+sp {rl*left
+   (state <s> ^picked ^count {<c> < 8})
+-->
+   (<s> ^operator <o> +)
+   (<o> ^name move ^dir left ^count <c>)}
+
+sp {rl*right
+   (state <s> ^picked ^count {<c> < 8})
+-->
+   (<s> ^operator <o> +)
+   (<o> ^name move ^dir right ^count <c>)}
+
+sp {rl*left*value
+   (state <s> ^operator <o> +)
+   (<o> ^name move ^dir left)
+-->
+   (<s> ^operator <o> = 0)}
+
+sp {rl*right*value
+   (state <s> ^operator <o> +)
+   (<o> ^name move ^dir right)
+-->
+   (<s> ^operator <o> = 0)}
+
+sp {apply*move
+   (state <s> ^operator <o> ^count <c>)
+   (<o> ^name move ^count <c>)
+-->
+   (<s> ^count <c> - (+ <c> 1))}
+
+sp {apply*move*reward
+   (state <s> ^operator <o> ^reward-link <r>)
+   (<o> ^name move ^dir right)
+-->
+   (<r> ^reward <rw>)
+   (<rw> ^value 1)}
+
+sp {done
+   (state <s> ^count 8)
+-->
+   (halt)}

@@ -2,18 +2,34 @@
 
 A new standalone debugger for Soar agents, to replace the Soar Java Debugger. It keeps the interaction window and trace, and adds linked views of working memory, the goal stack, rule matches and a decision timeline with history and conditional breakpoints.
 
-Status: project skeleton. The app builds and runs against a fake kernel; stage 1 (Console) is next.
+Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or starts one, and has the interaction window, the structured trace and run controls for several agents (stage 1); the working-memory inspector, goal stack, operator preferences and task panel (stage 2); and a Rules layout with a rule browser by source file, match counts with the failing condition and its closest WMEs, current instantiations with bindings, firing history, why-not for a WME, in-place rule edits written back to the source file, stop-on-fire and opening Visual Soar (stage 3); and a decision timeline backed by an on-disk history of every decision's working-memory changes, looking back at earlier decisions in every view, re-running to a decision, and conditional breakpoints on decisions, operators, rules, WME patterns, impasses, output, input and repeated operators (stage 4). Stage 5 (Memories and learning) is next.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `crates/core` | The debugger core (Rust library): kernel adapters, the client protocol (Debug Adapter Protocol messages) and client sessions |
+| `crates/core` | The debugger core (Rust library): kernel adapters (SML, and a fake kernel), the structured trace, the client protocol (Debug Adapter Protocol messages) and client sessions |
 | `crates/server` | `soar-debug-server`, the core without a user interface, speaking the protocol over stdio or TCP (`--port N`), for Visual Soar and IDEs |
 | `app` | The standalone debugger: a React + TypeScript UI (Vite) in `app/src`, and the Tauri 2 shell that links the core in `app/src-tauri` |
 | `docs/design` | Design proposal and mockups |
 
-Until the SML adapter is written in stage 1, the core uses a fake kernel with one agent, `soar1`, that echoes commands and counts decisions.
+## Using it
+
+The [user manual](docs/manual/user-manual.md) explains the debugger in full, including the task panel and its conventions file.
+
+The debugger opens on a connect panel: pick an agent file (Browse…), then **Start Soar-Lite** (linked into the debugger, can step back), **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** (not available yet), **Attach to a running kernel** over SML, or **Use the demo kernel**.
+
+Then:
+
+- **Run controls**: step a phase, step a decision, run N decisions, run, stop; a watch-level menu; the decision counter and a running light.
+- **Stepping back** (embedded Soar-Lite only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
+- **Agents**: one tab per agent in the kernel; `+` creates another. Each agent has its own trace and prompt.
+- **Source…** in the toolbar picks a `.soar` file in the system dialog and sources it.
+- **Command buttons** below the prompt run Soar commands, like the Java debugger's; **Edit buttons** adds, edits and removes them, and they are kept between sessions.
+- **Interaction window**: commands typed at the prompt run in the selected agent and their output joins the trace. History persists across sessions (Up and Down, Ctrl+R to search). Tab completes command names, rule names (after `print`, `matches`, `excise` and similar) and identifiers seen in the trace. An `sp` with open braces continues on the next line, with highlighting and bracket matching. Commands typed while the agent runs wait for the next stop (except `stop-soar` and its aliases).
+- **Trace**: built from Soar's XML trace, one record per line. Lines fold by decision, by substate (a substate's whole search folds to one line), by phase and by firing; each line can also be folded by hand. Kind filters (decisions, phases, firings, WM changes, preferences, print, messages, commands) change the view, not the record. Search by text, rule, operator or identifier, with next and previous hits; a hit inside a fold unfolds it. Identifiers show their WMEs on hover and print on click; rule names in firings print the rule; `file.soar:12` locations in errors open the file. Export writes the visible trace to a text file in your home folder. Only the visible part of the trace is sent to the view, so long traces scroll like short ones.
+
+`soar-debug-server` offers the same core to other clients (Visual Soar, IDEs) over stdio or TCP; the requests and events are listed in `crates/core/src/session.rs`.
 
 ## Building
 
@@ -22,6 +38,8 @@ You need Rust (stable, 1.85 or later), Node.js 22 and, on Linux, the WebView lib
 ```sh
 sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 ```
+
+The core links Soar-Lite from its public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml`.
 
 Then:
 
@@ -42,6 +60,14 @@ cd app && npm run lint && npm run typecheck && npm test
 ```
 
 The app crate embeds the built UI, so run `npm run build` in `app` once before `cargo` commands that include it.
+
+The SML adapter is also tested against a real Soar 9.6 kernel. Build Soar's command-line program (`cmake -S Soar -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCLI=ON && cmake --build build`, which puts it in `Soar/out/soar`), then:
+
+```sh
+SOAR_BIN=/path/to/Soar/out/soar cargo test -p soar-debugger-core --test sml_soar
+```
+
+Without `SOAR_BIN` that test is skipped. CI builds Soar 9.6.5 and runs it.
 
 ## Design
 

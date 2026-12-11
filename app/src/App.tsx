@@ -1,121 +1,637 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { CoreClient, type DapEvent, type Transport } from "./protocol";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { pickPath, sourceCommand } from "./files";
+import { CommandButtons } from "./CommandButtons";
+import { AppearanceMenu } from "./AppearanceMenu";
+import { DEFAULT_APPEARANCE, applyAppearance, loadAppearance } from "./appearance";
+import { ConnectPanel, type ConnectRequest } from "./ConnectPanel";
+import { Prompt } from "./Prompt";
+import { TraceView } from "./TraceView";
+import {
+  CoreClient,
+  type CompletionTarget,
+  type DapEvent,
+  type ThreadInfo,
+  type Transport,
+} from "./protocol";
+import { isStopCommand } from "./soarText";
+import { MemoriesView } from "./MemoriesView";
+import { RulesView } from "./RulesView";
+import { GoalStack, Inspector, TaskPanel } from "./StateViews";
+import { WmIndex, type Selection, type WmView } from "./state";
+import { Timeline } from "./Timeline";
+import { BreakpointsPanel } from "./BreakpointsPanel";
+import type { DecisionRecord, Hit } from "./history";
 
-interface TraceLine {
-  id: number;
-  kind: "command" | "output" | "error" | "event";
-  text: string;
+interface Connected {
+  kernel: string;
+  /** The kernel can restore earlier decisions (embedded Soar-Lite, stage 6). */
+  stepBack?: boolean;
 }
 
-// The main window's five regions, from docs/design (Figure 1). Only the
-// toolbar, trace and interaction window do anything yet; the other regions
-// are filled in by stages 2 to 4.
+// The main window's five regions, from docs/design (Figure 1): the toolbar,
+// the trace and interaction window (stage 1), the goal stack, task panel
+// and inspector (stage 2), and the decision timeline with breakpoints
+// (stage 4). The rules layout (stage 3) and the memories layout (stage 5)
+// replace them.
 export function App({ transport }: { transport: Transport }) {
-  const [lines, setLines] = useState<TraceLine[]>([]);
-  const [status, setStatus] = useState("Connecting…");
-  const [decision, setDecision] = useState(0);
-  const [input, setInput] = useState("");
+  const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE);
+  useEffect(() => {
+    void loadAppearance().then((a) => {
+      applyAppearance(a);
+      setAppearance(a);
+    });
+  }, []);
+  const appearanceMenu = <AppearanceMenu value={appearance} onChange={setAppearance} />;
+  const [coreVersion, setCoreVersion] = useState<string | null>(null);
+  const [coreError, setCoreError] = useState<string | null>(null);
+  const [connected, setConnected] = useState<Connected | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [threads, setThreads] = useState<ThreadInfo[]>([]);
+  const [current, setCurrent] = useState<number | null>(null);
+  const [running, setRunning] = useState(false);
+  const [decisions, setDecisions] = useState<Record<string, number>>({});
+  const [versions, setVersions] = useState<Record<number, number>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+  const queue = useRef<{ threadId: number; command: string }[]>([]);
+  const [queued, setQueued] = useState(0);
+  const [runCount, setRunCount] = useState("10");
+  const [newAgent, setNewAgent] = useState<string | null>(null);
+  // Stage 2: working memory of the current agent and the shared selection.
+  const [wm, setWm] = useState<WmIndex | null>(null);
+  const [stateTick, setStateTick] = useState({ n: 0, refresh: false });
+  const [selection, setSelection] = useState<Selection>({});
+  const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
+  // Stage 3: the rules layout, and a rule to open in it.
+  const [layout, setLayout] = useState<"debug" | "rules" | "memories">("debug");
+  const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
+  const showRule = useCallback((name: string) => {
+    setOpenRule((o) => ({ name, n: (o?.n ?? 0) + 1 }));
+    setLayout("rules");
+  }, []);
+  // Stage 4: looking back at an earlier decision, and breakpoint hits.
+  const [viewing, setViewing] = useState<number | null>(null);
+  const [marksPerDecision, setMarksPerDecision] = useState(false);
+  const [lastHit, setLastHit] = useState<Hit | null>(null);
+  const bumpState = useCallback((refresh: boolean) => setStateTick((t) => ({ n: t.n + 1, refresh })), []);
 
-  const client = useMemo(() => {
-    let nextId = 0;
-    const add = (kind: TraceLine["kind"], text: string) =>
-      setLines((ls) => [...ls, { id: nextId++, kind, text }]);
-    const onEvent = (e: DapEvent) => {
-      if (e.event === "stopped") {
-        const soar = e.body?.soar as { decision?: number } | undefined;
-        if (soar?.decision !== undefined) setDecision(soar.decision);
-        add("event", `stopped at decision ${soar?.decision ?? "?"}`);
+  const bump = useCallback((threadId?: number) => {
+    setVersions((v) => {
+      const next = { ...v };
+      for (const id of threadId === undefined ? Object.keys(next).map(Number) : [threadId]) {
+        next[id] = (next[id] ?? 0) + 1;
       }
-    };
-    return { core: new CoreClient(transport, onEvent), add };
-  }, [transport]);
+      return next;
+    });
+  }, []);
+
+  const client = useMemo(() => new CoreClient(transport), [transport]);
+  // The capabilities event can come before the launch request's answer.
+  const stepBackRef = useRef(false);
+
+  // Commands run one at a time, in the order typed.
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const execute = useCallback(
+    (threadId: number, command: string) => {
+      chain.current = chain.current.then(async () => {
+        try {
+          await client.request("evaluate", { expression: command, context: "repl", threadId });
+        } catch (e) {
+          setNotice(String(e));
+        }
+        bump(threadId);
+        // A command may change working memory (init-soar, add-wme, ...).
+        bumpState(true);
+      });
+    },
+    [client, bump, bumpState],
+  );
+
+  // Commands typed during a run go out at the next stop.
+  const flushQueue = useCallback(() => {
+    const pending = queue.current;
+    queue.current = [];
+    setQueued(0);
+    for (const q of pending) execute(q.threadId, q.command);
+  }, [execute]);
+
+  const refreshThreads = useCallback(async () => {
+    try {
+      const r = await client.request<{ threads: ThreadInfo[] }>("threads");
+      setThreads(r.threads);
+      setCurrent((c) => (c !== null && r.threads.some((t) => t.id === c) ? c : (r.threads[0]?.id ?? null)));
+    } catch {
+      // Not attached.
+    }
+  }, [client]);
+
+  useEffect(() => {
+    client.setEventHandler((e: DapEvent) => {
+      const body = e.body ?? {};
+      switch (e.event) {
+        case "soar/traceChanged":
+          bump(body.threadId as number);
+          break;
+        case "continued":
+          setRunning(true);
+          break;
+        case "stopped": {
+          setRunning(false);
+          flushQueue();
+          const soar = body.soar as { decisions?: Record<string, number>; hits?: Hit[] } | undefined;
+          if (soar?.decisions) setDecisions(soar.decisions);
+          setViewing(null);
+          const hit = soar?.hits?.[0];
+          if (hit) {
+            setLastHit(hit);
+            setNotice(`Breakpoint: ${hit.description} (decision ${hit.decision})`);
+          }
+          bump();
+          bumpState(false);
+          break;
+        }
+        case "thread":
+          void refreshThreads();
+          break;
+        case "terminated":
+          setConnected(null);
+          setRunning(false);
+          setThreads([]);
+          setCurrent(null);
+          break;
+        case "output":
+          setNotice(String(body.output ?? "").trim());
+          break;
+        case "capabilities": {
+          const caps = body.capabilities as { supportsStepBack?: boolean } | undefined;
+          if (caps?.supportsStepBack) {
+            stepBackRef.current = true;
+            setConnected((c) => (c ? { ...c, stepBack: true } : c));
+          }
+          break;
+        }
+      }
+    });
+  }, [client, bump, bumpState, refreshThreads, flushQueue]);
+
+  useEffect(() => client.listen(), [client]);
 
   useEffect(() => {
     let cancelled = false;
-    client.core
-      .request("initialize", { adapterID: "soar", clientID: "soar-debugger" })
+    client
+      .request<{ supportsStepBack?: boolean; soar?: { coreVersion?: string; kernel?: string | null } }>("initialize", {
+        adapterID: "soar",
+        clientID: "soar-debugger",
+      })
       .then((r) => {
         if (cancelled) return;
-        const soar = r.body?.soar as { coreVersion?: string; kernel?: string } | undefined;
-        setStatus(`${soar?.kernel ?? "kernel"} · core ${soar?.coreVersion ?? "?"}`);
+        setCoreVersion(r.soar?.coreVersion ?? "?");
+        if (r.soar?.kernel) {
+          setConnected({ kernel: r.soar.kernel, stepBack: r.supportsStepBack === true });
+          void refreshThreads();
+        }
       })
-      .catch((e: unknown) => !cancelled && setStatus(`Not connected: ${String(e)}`));
+      .catch((e: unknown) => !cancelled && setCoreError(String(e)));
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, refreshThreads]);
 
-  const run = (command: string, args?: unknown) =>
-    client.core.request(command, args).catch((e: unknown) => client.add("error", String(e)));
+  // Read working memory when the agent stops or a command may have changed it.
+  const attached = connected !== null;
+  useEffect(() => {
+    if (!attached || current === null || running) return;
+    let cancelled = false;
+    const args =
+      viewing !== null
+        ? { threadId: current, decision: viewing }
+        : { threadId: current, refresh: stateTick.refresh, marks: marksPerDecision ? "decision" : "stop" };
+    client
+      .request<WmView>("soar/state", args)
+      .then((v) => !cancelled && setWm(new WmIndex(v)))
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setWm(null);
+        if (viewing !== null) setNotice(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, attached, current, running, stateTick, viewing, marksPerDecision]);
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const command = input.trim();
-    if (!command) return;
-    setInput("");
-    client.add("command", command);
+  // A new agent tab starts with nothing selected.
+  const [selectionAgent, setSelectionAgent] = useState(current);
+  if (selectionAgent !== current) {
+    setSelectionAgent(current);
+    setSelection({});
+    setWm(null);
+    setViewing(null);
+  }
+
+  const connect = async ({ command, args }: ConnectRequest) => {
+    setConnecting(true);
+    setConnectError(null);
+    stepBackRef.current = false;
     try {
-      const r = await client.core.request("evaluate", { expression: command, context: "repl" });
-      client.add("output", String(r.body?.result ?? ""));
-    } catch (err) {
-      client.add("error", String(err));
+      const r = await client.request<{ soar: { kernel: string; threads: ThreadInfo[] } }>(command, args);
+      setConnected({ kernel: r.soar.kernel, stepBack: stepBackRef.current });
+      setThreads(r.soar.threads);
+      setCurrent(r.soar.threads[0]?.id ?? null);
+      setDecisions({});
+      bump();
+    } catch (e) {
+      setConnectError(String(e));
+    } finally {
+      setConnecting(false);
     }
   };
 
-  return (
-    <div className="window">
-      <header className="toolbar">
-        <span className="agent-tab">soar1</span>
-        <button onClick={() => run("next", { threadId: 1 })}>Step decision</button>
-        <button onClick={() => run("continue", { threadId: 1 })}>Run</button>
-        <button onClick={() => run("pause", { threadId: 1 })}>Stop</button>
-        <span className="decision">Decision {decision}</span>
-        <span className="status" role="status">
-          {status}
-        </span>
-      </header>
+  const disconnect = async () => {
+    await client.request("disconnect", { terminateDebuggee: true }).catch(() => {});
+    setConnected(null);
+    setThreads([]);
+    setCurrent(null);
+    setRunning(false);
+  };
 
-      <aside className="left">
-        <Placeholder title="Goal stack" stage={2} />
-        <Placeholder title="Task panel" stage={2} />
-      </aside>
+  const runCommand = useCallback(
+    (command: string) => {
+      if (current === null) return;
+      if (running && !isStopCommand(command)) {
+        queue.current.push({ threadId: current, command });
+        setQueued(queue.current.length);
+      } else {
+        execute(current, command);
+      }
+    },
+    [current, running, execute],
+  );
 
-      <main className="center">
-        <section className="trace" aria-label="Trace">
-          {lines.map((l) => (
-            <div key={l.id} className={`line ${l.kind}`}>
-              {l.kind === "command" ? `soar1> ${l.text}` : l.text}
-            </div>
-          ))}
-        </section>
-        <form className="prompt" onSubmit={submit}>
-          <label htmlFor="command">soar1&gt;</label>
-          <input
-            id="command"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </form>
-      </main>
+  const complete = useCallback(
+    async (text: string, column: number) => {
+      const r = await client.request<{ targets: CompletionTarget[] }>("completions", {
+        text,
+        column,
+        threadId: current,
+      });
+      return r.targets;
+    },
+    [client, current],
+  );
 
-      <aside className="right">
-        <Placeholder title="Inspector" stage={2} />
-      </aside>
+  const run = (command: string, args: Record<string, unknown> = {}) =>
+    client.request(command, { threadId: current, ...args }).catch((e: unknown) => setNotice(String(e)));
 
-      <footer className="timeline">
-        <Placeholder title="Decision timeline" stage={4} />
-      </footer>
+  const createAgent = async (name: string) => {
+    setNewAgent(null);
+    try {
+      const r = await client.request<{ threadId: number }>("soar/createAgent", { name });
+      await refreshThreads();
+      setCurrent(r.threadId);
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
+
+  if (!connected) {
+    return (
+      <div className="window disconnected">
+        <header className="toolbar">
+          <span className="status" role="status">
+            {coreError ? `Not connected: ${coreError}` : `Soar debugger · core ${coreVersion ?? "…"}`}
+          </span>
+          {appearanceMenu}
+        </header>
+        <ConnectPanel busy={connecting} error={connectError} onConnect={(r) => void connect(r)} />
+      </div>
+    );
+  }
+
+  const agent = threads.find((t) => t.id === current);
+  const decision = current !== null ? decisions[String(current)] : undefined;
+  const nRuns = Math.max(1, Number.parseInt(runCount, 10) || 1);
+
+  const lookBack = (d: number | null, record?: DecisionRecord) => {
+    setViewing(d);
+    if (record) setLocate((l) => ({ index: record.traceIndex, n: (l?.n ?? 0) + 1 }));
+  };
+  const rerunTo = (d: number) => {
+    setViewing(null);
+    void run("soar/rerunTo", { decision: d });
+  };
+  const canStepBack = connected.stepBack === true;
+  const restoreTo = (d: number) => {
+    setViewing(null);
+    void run("soar/restoreTo", { decision: d });
+  };
+
+  const noticeBox = notice && (
+    <div className="notice" role="note">
+      <span>{notice}</span>
+      <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
+        ×
+      </button>
     </div>
   );
-}
 
-function Placeholder({ title, stage }: { title: string; stage: number }) {
   return (
-    <section className="panel">
-      <h2>{title}</h2>
-      <p className="muted">Arrives in stage {stage}.</p>
-    </section>
+    <div className={`window layout-${layout}`}>
+      <header className="toolbar">
+        <div className="layout-switch" role="tablist" aria-label="Layout">
+          <button type="button" role="tab" aria-selected={layout === "debug"} onClick={() => setLayout("debug")}>
+            Run
+          </button>
+          <button type="button" role="tab" aria-selected={layout === "rules"} onClick={() => setLayout("rules")}>
+            Rules
+          </button>
+          <button type="button" role="tab" aria-selected={layout === "memories"} onClick={() => setLayout("memories")}>
+            Memories
+          </button>
+        </div>
+        <nav className="agent-tabs" aria-label="Agents">
+          {threads.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`agent-tab ${t.id === current ? "current" : ""}`}
+              aria-pressed={t.id === current}
+              onClick={() => setCurrent(t.id)}
+            >
+              {t.name}
+            </button>
+          ))}
+          {newAgent === null ? (
+            <button type="button" className="agent-add" title="Create an agent" onClick={() => setNewAgent("")}>
+              +
+            </button>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (newAgent.trim()) void createAgent(newAgent.trim());
+              }}
+            >
+              <input
+                autoFocus
+                aria-label="New agent name"
+                placeholder="agent name"
+                value={newAgent}
+                onChange={(e) => setNewAgent(e.target.value)}
+                onBlur={() => !newAgent && setNewAgent(null)}
+                onKeyDown={(e) => e.key === "Escape" && setNewAgent(null)}
+              />
+            </form>
+          )}
+        </nav>
+        <div className="run-controls" role="group" aria-label="Run controls">
+          {canStepBack && (
+            <>
+              <button
+                type="button"
+                disabled={running || !decision}
+                onClick={() => void run("reverseContinue")}
+                title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
+              >
+                ◀◀ Back
+              </button>
+              <button
+                type="button"
+                disabled={running || !decision}
+                onClick={() => void run("stepBack")}
+                title="Put the agent back one decision; running on continues from there"
+              >
+                ◀ Step back
+              </button>
+            </>
+          )}
+          <button type="button" disabled={running} onClick={() => void run("stepIn")} title="Run one phase">
+            Step phase
+          </button>
+          <button type="button" disabled={running} onClick={() => void run("next")} title="Run one decision">
+            Step decision
+          </button>
+          <span className="run-n">
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => void run("soar/run", { unit: "decision", count: nRuns })}
+            >
+              Run {nRuns}
+            </button>
+            <input
+              aria-label="Decisions to run"
+              value={runCount}
+              inputMode="numeric"
+              onChange={(e) => setRunCount(e.target.value)}
+            />
+          </span>
+          <button type="button" disabled={running} onClick={() => void run("continue")}>
+            Run
+          </button>
+          <button type="button" disabled={!running} onClick={() => void run("pause")}>
+            Stop
+          </button>
+          <select
+            aria-label="Watch level"
+            defaultValue=""
+            onChange={(e) => {
+              if (e.target.value) runCommand(`watch ${e.target.value}`);
+              e.target.value = "";
+            }}
+          >
+            <option value="">Watch…</option>
+            <option value="0">0 none</option>
+            <option value="1">1 decisions</option>
+            <option value="2">2 phases</option>
+            <option value="3">3 firings</option>
+            <option value="4">4 WMEs</option>
+            <option value="5">5 preferences</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          title="Choose a Soar file and source it into this agent"
+          onClick={() =>
+            void pickPath("soar-file", "Choose a Soar file to source").then((path) => {
+              if (path) runCommand(sourceCommand(path));
+            })
+          }
+        >
+          Source…
+        </button>
+        <span className="decision">Decision {decision ?? "–"}</span>
+        <span className="status" role="status" title={notice ?? undefined}>
+          <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
+          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
+        </span>
+        {appearanceMenu}
+        <button type="button" onClick={() => void disconnect()}>
+          Disconnect
+        </button>
+      </header>
+
+      <aside className="left" hidden={layout !== "debug"}>
+        <GoalStack
+          index={wm}
+          selection={selection}
+          onSelect={setSelection}
+          onLocate={(index) => setLocate((l) => ({ index, n: (l?.n ?? 0) + 1 }))}
+        />
+        {current !== null && (
+          <TaskPanel
+            client={client}
+            threadId={current}
+            index={wm}
+            decision={viewing ?? undefined}
+            selection={selection}
+            onSelect={setSelection}
+          />
+        )}
+      </aside>
+
+      <main className="center" hidden={layout !== "debug"}>
+        {viewing !== null && (
+          <div className="lookback" role="status">
+            <span>
+              <strong>Looking back at decision {viewing.toLocaleString()}.</strong> All views show the agent as it was
+              then; the agent itself is stopped at {(decision ?? 0).toLocaleString()}.
+            </span>
+            <button type="button" disabled={viewing <= 0} onClick={() => setViewing(viewing - 1)}>
+              ◀ 1
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewing(viewing + 1 >= (decision ?? 0) ? null : viewing + 1)}
+            >
+              1 ▶
+            </button>
+            <button type="button" className="primary" onClick={() => setViewing(null)}>
+              Return to now
+            </button>
+            {canStepBack ? (
+              <button
+                type="button"
+                disabled={running}
+                title="Restore the agent to the end of this decision; running on continues from here"
+                onClick={() => restoreTo(viewing)}
+              >
+                Go back to here
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={running}
+                title="init-soar, then run to this decision: exact only if the environment is deterministic"
+                onClick={() => rerunTo(viewing)}
+              >
+                Re-run to here (init-soar)
+              </button>
+            )}
+          </div>
+        )}
+        {current !== null && agent ? (
+          <>
+            <TraceView
+              key={current}
+              client={client}
+              threadId={current}
+              version={versions[current] ?? 0}
+              onCommand={runCommand}
+              onRule={showRule}
+              onNotice={setNotice}
+              onSelectId={(id) => setSelection({ id })}
+              selectedId={selection.id}
+              locate={locate}
+            />
+            <Prompt
+              agent={agent.name}
+              running={running}
+              queued={queued}
+              onSubmit={runCommand}
+              complete={complete}
+            />
+            <CommandButtons onRun={runCommand} />
+          </>
+        ) : (
+          <p className="muted panel">The kernel has no agents. Create one with +.</p>
+        )}
+        {layout === "debug" && noticeBox}
+      </main>
+
+      <aside className="right" hidden={layout !== "debug"}>
+        {current !== null && (
+          <Inspector
+            client={client}
+            threadId={current}
+            index={wm}
+            selection={selection}
+            onSelect={setSelection}
+            onRule={showRule}
+          />
+        )}
+      </aside>
+
+      <footer className="timeline" hidden={layout !== "debug"}>
+        {current !== null && (
+          <>
+            <Timeline
+              key={current}
+              client={client}
+              threadId={current}
+              version={stateTick.n}
+              now={decision}
+              viewing={viewing}
+              onView={lookBack}
+              marksPerDecision={marksPerDecision}
+              onMarksPerDecision={setMarksPerDecision}
+            />
+            <BreakpointsPanel
+              client={client}
+              version={stateTick.n}
+              lastHit={lastHit}
+              onShowDecision={(d) => lookBack(d === decision ? null : d)}
+            />
+          </>
+        )}
+      </footer>
+
+      {layout === "rules" && (
+        <main className="rules-area">
+          {current !== null ? (
+            <RulesView
+              key={current}
+              client={client}
+              threadId={current}
+              version={stateTick.n}
+              decision={decision ?? 0}
+              open={openRule}
+              onSelectId={(id) => {
+                setSelection({ id });
+                setLayout("debug");
+              }}
+              onLocate={(index) => {
+                setLocate((l) => ({ index, n: (l?.n ?? 0) + 1 }));
+                setLayout("debug");
+              }}
+              onNotice={setNotice}
+            />
+          ) : (
+            <p className="muted panel">The kernel has no agents.</p>
+          )}
+          {noticeBox}
+        </main>
+      )}
+
+      {layout === "memories" && (
+        <main className="rules-area">
+          {current !== null ? (
+            <MemoriesView key={current} client={client} threadId={current} version={stateTick.n} onNotice={setNotice} />
+          ) : (
+            <p className="muted panel">The kernel has no agents.</p>
+          )}
+          {noticeBox}
+        </main>
+      )}
+    </div>
   );
 }
