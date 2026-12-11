@@ -3,15 +3,9 @@
 # learns a chunk; then RL rules choose between "left" and "right" moves,
 # rewarded on every "right", until count reaches 8. One smem retrieval.
 
-smem --enable
-smem --add {
-   (<a> ^name alpha ^next <b>)
-   (<b> ^name beta ^value 2)
-}
-epmem --set trigger dc
-epmem --enable
-rl --set learning on
-chunk always
+# The test turns the memories on (see memories_and_learning_over_sml):
+# smem --enable, smem --add (alpha -> beta), epmem trigger dc, epmem --enable,
+# rl learning on, chunk always.
 
 sp {propose*pick
    (state <s> ^superstate nil -^picked)
