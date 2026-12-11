@@ -516,7 +516,31 @@ fn memories_and_learning_over_sml() {
     let agent = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agents/memories.soar");
     let mut c = Client::new();
     c.ok("initialize", json!({"adapterID": "soar"}));
-    c.ok("launch", json!({"soarPath": soar, "source": agent}));
+    if let Err(e) = c.request("launch", json!({"soarPath": soar, "source": agent})) {
+        // Show what the kernel says when it sources the agent on its own.
+        let out = std::process::Command::new(&soar)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                let mut stdin = child.stdin.take().unwrap();
+                writeln!(stdin, "source {agent}\nprint @\nexit")?;
+                drop(stdin);
+                child.wait_with_output()
+            });
+        match out {
+            Ok(o) => eprintln!(
+                "soar alone: {}\n{}\n{}",
+                o.status,
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(err) => eprintln!("could not run soar alone: {err}"),
+        }
+        panic!("launch failed: {e}");
+    }
 
     let m = c.ok("soar/modules", json!({}));
     for module in ["smem", "epmem", "rl", "chunking"] {
