@@ -1,0 +1,451 @@
+//! The SML adapter: attaches to a Soar kernel over its socket protocol.
+//!
+//! This is the protocol the Java debugger uses, so it works with any Soar
+//! 9.6 kernel that listens for connections (the default port is 12121) and
+//! with Soar-Lite once Soar-Lite's SML server is ready.
+//!
+//! The wire format: each message is a 4-byte big-endian length followed by
+//! that many bytes of XML (see [`xml`]). The client sends calls and the
+//! kernel answers each with a response that names the call's id in `ack`.
+//! The kernel also sends calls of its own, one per event the client has
+//! registered for, and blocks until the client acknowledges each; so the
+//! reader thread acknowledges at once and hands the event on.
+//!
+//! Threads: a reader thread reads messages and acknowledges events; a
+//! dispatch thread delivers responses and events in the order they arrived,
+//! so the output of `run` follows the trace of that run. The dispatch thread
+//! never waits on the kernel itself.
+
+pub mod trace_xml;
+pub mod xml;
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use crate::adapter::{
+    AdapterError, CommandOutput, KernelAdapter, KernelEvent, KernelInfo, Listener,
+};
+use xml::Element;
+
+/// The port Soar kernels listen on unless told otherwise.
+pub const DEFAULT_PORT: u16 = 12121;
+
+/// Messages larger than this are refused as corrupt.
+const MAX_MESSAGE: usize = 256 * 1024 * 1024;
+
+/// Kernel-wide events the adapter registers for.
+const SYSTEM_EVENTS: [&str; 5] = [
+    "system-start",
+    "system-stop",
+    "after-agent-created",
+    "before-agent-destroyed",
+    "before-shutdown",
+];
+
+type Reply = Result<Element, AdapterError>;
+
+enum Incoming {
+    Response(u64, Element),
+    Event(Element),
+    Closed(String),
+}
+
+struct Inner {
+    writer: Mutex<TcpStream>,
+    next_id: AtomicU64,
+    pending: Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
+    closed: Mutex<Option<String>>,
+    listener: Mutex<Option<Listener>>,
+    info: Mutex<KernelInfo>,
+}
+
+/// A connection to a kernel over SML.
+pub struct SmlAdapter {
+    inner: Arc<Inner>,
+}
+
+impl SmlAdapter {
+    /// Connects to a kernel listening at `host:port` and registers for the
+    /// events the debugger needs.
+    pub fn connect(host: &str, port: u16) -> Result<SmlAdapter, AdapterError> {
+        let addr = (host, port)
+            .to_socket_addrs()
+            .map_err(|e| AdapterError::Connect(format!("{host}:{port}: {e}")))?
+            .next()
+            .ok_or_else(|| AdapterError::Connect(format!("{host}:{port}: no address")))?;
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| AdapterError::Connect(format!("{host}:{port}: {e}")))?;
+        Self::from_stream(stream)
+    }
+
+    /// Wraps an open stream to a kernel.
+    pub fn from_stream(stream: TcpStream) -> Result<SmlAdapter, AdapterError> {
+        // Every event is a round trip; without this, Nagle's algorithm and
+        // delayed acknowledgements cost tens of milliseconds per event.
+        stream
+            .set_nodelay(true)
+            .map_err(|e| AdapterError::Connect(e.to_string()))?;
+        let reader = stream
+            .try_clone()
+            .map_err(|e| AdapterError::Connect(e.to_string()))?;
+        let acker = stream
+            .try_clone()
+            .map_err(|e| AdapterError::Connect(e.to_string()))?;
+        let inner = Arc::new(Inner {
+            writer: Mutex::new(stream),
+            // Ids we send and ids of our acknowledgements share one sequence.
+            next_id: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            closed: Mutex::new(None),
+            listener: Mutex::new(None),
+            info: Mutex::new(KernelInfo {
+                name: "SML kernel".to_owned(),
+                supports_step_back: false,
+            }),
+        });
+
+        let (tx, rx) = mpsc::channel();
+        {
+            let inner = inner.clone();
+            std::thread::Builder::new()
+                .name("sml-reader".into())
+                .spawn(move || read_loop(reader, acker, &inner, &tx))
+                .map_err(|e| AdapterError::Connect(e.to_string()))?;
+        }
+        {
+            let weak = Arc::downgrade(&inner);
+            std::thread::Builder::new()
+                .name("sml-dispatch".into())
+                .spawn(move || dispatch_loop(&rx, &weak))
+                .map_err(|e| AdapterError::Connect(e.to_string()))?;
+        }
+
+        let adapter = SmlAdapter { inner };
+        adapter.handshake()?;
+        Ok(adapter)
+    }
+
+    fn handshake(&self) -> Result<(), AdapterError> {
+        if let Ok(reply) = self.inner.call("version", false, &[]) {
+            let version = result_text(&reply);
+            let version = version.trim();
+            if !version.is_empty() {
+                let name = if version.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                    format!("Soar {version}")
+                } else {
+                    version.to_owned()
+                };
+                self.inner.info.lock().unwrap().name = name;
+            }
+        }
+        // Optional: tells other clients who we are.
+        let _ = self.inner.call(
+            "set_connection_info",
+            false,
+            &[("name", "soar-debugger"), ("status", "ready")],
+        );
+        for event in SYSTEM_EVENTS {
+            // Older or partial kernels may not know every event.
+            let _ = self
+                .inner
+                .call("register_for_event", false, &[("eventid", event)]);
+        }
+        for agent in self.agents()? {
+            self.inner.register_trace(&agent)?;
+        }
+        Ok(())
+    }
+}
+
+impl Inner {
+    fn check_open(&self) -> Result<(), AdapterError> {
+        match &*self.closed.lock().unwrap() {
+            Some(reason) => Err(AdapterError::Disconnected(reason.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn send(&self, xml: &str) -> io::Result<()> {
+        let frame = frame(xml)?;
+        let mut w = self.writer.lock().unwrap();
+        w.write_all(&frame)?;
+        w.flush()
+    }
+
+    /// Sends a call and waits for its response.
+    fn call(&self, command: &str, raw: bool, args: &[(&str, &str)]) -> Reply {
+        self.check_open()?;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        if let Err(e) = self.send(&xml::call(id, command, raw, args)) {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(AdapterError::Disconnected(e.to_string()));
+        }
+        let reply = rx
+            .recv()
+            .map_err(|_| AdapterError::Disconnected("connection closed".to_owned()))??;
+        if command != "cmdline"
+            && let Some(error) = reply.child("error")
+        {
+            let text = error.all_text();
+            return Err(AdapterError::Command(text.trim().to_owned()));
+        }
+        Ok(reply)
+    }
+
+    fn register_trace(&self, agent: &str) -> Result<(), AdapterError> {
+        self.call(
+            "register_for_event",
+            false,
+            &[("eventid", "xml-trace-output"), ("agent", agent)],
+        )
+        .map(|_| ())
+    }
+
+    fn emit(&self, event: KernelEvent) {
+        let listener = self.listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener(event);
+        }
+    }
+
+    fn close(&self, reason: &str) {
+        {
+            let mut closed = self.closed.lock().unwrap();
+            if closed.is_some() {
+                return;
+            }
+            *closed = Some(reason.to_owned());
+        }
+        for (_, tx) in self.pending.lock().unwrap().drain() {
+            let _ = tx.send(Err(AdapterError::Disconnected(reason.to_owned())));
+        }
+        let _ = self.writer.lock().unwrap().shutdown(Shutdown::Both);
+        self.emit(KernelEvent::Disconnected(reason.to_owned()));
+    }
+}
+
+fn result_text(reply: &Element) -> String {
+    reply
+        .child("result")
+        .map(Element::all_text)
+        .unwrap_or_default()
+}
+
+/// A message as it goes on the wire: its length, then its text, in one
+/// buffer so it leaves in one write.
+fn frame(xml: &str) -> io::Result<Vec<u8>> {
+    let len = u32::try_from(xml.len()).map_err(io::Error::other)?;
+    let mut buf = Vec::with_capacity(xml.len() + 4);
+    buf.extend_from_slice(&len.to_be_bytes());
+    buf.extend_from_slice(xml.as_bytes());
+    Ok(buf)
+}
+
+/// Asks the system to acknowledge what arrives at once rather than after
+/// its delayed-acknowledgement timer.
+///
+/// Soar's kernel writes each message as two writes (the length, then the
+/// text) on a socket that uses Nagle's algorithm, so the text waits until
+/// the length is acknowledged. With delayed acknowledgements that costs about
+/// 40 ms per event, which caps a traced run at about 25 decisions a second.
+/// Linux can switch delayed acknowledgements off per socket (it has to be
+/// asked again before each read); macOS and Windows cannot, so there the
+/// fix belongs in the kernel (one write per message).
+#[cfg(target_os = "linux")]
+fn quick_ack(stream: &TcpStream) {
+    let _ = socket2::SockRef::from(stream).set_tcp_quickack(true);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn quick_ack(_stream: &TcpStream) {}
+
+fn read_frame(stream: &mut TcpStream) -> io::Result<Option<String>> {
+    let mut len = [0u8; 4];
+    quick_ack(stream);
+    match stream.read_exact(&mut len) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("message of {len} bytes"),
+        ));
+    }
+    let mut buf = vec![0; len];
+    quick_ack(stream);
+    stream.read_exact(&mut buf)?;
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn read_loop(
+    mut stream: TcpStream,
+    mut acker: TcpStream,
+    inner: &Inner,
+    tx: &mpsc::Sender<Incoming>,
+) {
+    let reason = loop {
+        let text = match read_frame(&mut stream) {
+            Ok(Some(text)) => text,
+            Ok(None) => break "the kernel closed the connection".to_owned(),
+            Err(e) => break e.to_string(),
+        };
+        let Ok(el) = Element::parse(&text) else {
+            continue; // not XML: skip it rather than drop the connection
+        };
+        match el.attr("doctype") {
+            Some("response") => {
+                if let Some(ack) = el.attr("ack").and_then(|a| a.parse().ok()) {
+                    let _ = tx.send(Incoming::Response(ack, el));
+                }
+            }
+            Some("call") => {
+                // Acknowledge first: the kernel waits for this.
+                if let Some(id) = el.attr("id") {
+                    let our_id = inner.next_id.fetch_add(1, Ordering::SeqCst);
+                    let sent = frame(&xml::ack(our_id, id)).and_then(|f| {
+                        let _guard = inner.writer.lock().unwrap();
+                        acker.write_all(&f)
+                    });
+                    if sent.is_err() {
+                        break "could not acknowledge an event".to_owned();
+                    }
+                }
+                let _ = tx.send(Incoming::Event(el));
+            }
+            _ => {}
+        }
+    };
+    let _ = tx.send(Incoming::Closed(reason));
+}
+
+fn dispatch_loop(rx: &mpsc::Receiver<Incoming>, inner: &std::sync::Weak<Inner>) {
+    while let Ok(msg) = rx.recv() {
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        match msg {
+            Incoming::Response(ack, el) => {
+                if let Some(tx) = inner.pending.lock().unwrap().remove(&ack) {
+                    let _ = tx.send(Ok(el));
+                }
+            }
+            Incoming::Event(el) => handle_event(&inner, &el),
+            Incoming::Closed(reason) => {
+                inner.close(&reason);
+                return;
+            }
+        }
+    }
+}
+
+fn handle_event(inner: &Arc<Inner>, el: &Element) {
+    let Some(command) = el.child("command") else {
+        return;
+    };
+    let agent = command.arg("agent").unwrap_or("").to_owned();
+    match command.arg("eventid").unwrap_or("") {
+        "xml-trace-output" => {
+            if let Some(trace) = el.child("trace") {
+                let items = trace_xml::parse_trace(trace);
+                if !items.is_empty() {
+                    inner.emit(KernelEvent::Trace { agent, items });
+                }
+            }
+        }
+        "system-start" => inner.emit(KernelEvent::RunStarted),
+        "system-stop" => inner.emit(KernelEvent::RunStopped),
+        "after-agent-created" => {
+            let name = command.arg("name").unwrap_or(&agent).to_owned();
+            // Registering waits on the kernel, which this thread must not do.
+            let inner2 = inner.clone();
+            let name2 = name.clone();
+            std::thread::spawn(move || {
+                let _ = inner2.register_trace(&name2);
+            });
+            inner.emit(KernelEvent::AgentCreated(name));
+        }
+        "before-agent-destroyed" => {
+            let name = command.arg("name").unwrap_or(&agent).to_owned();
+            inner.emit(KernelEvent::AgentDestroyed(name));
+        }
+        "before-shutdown" => {
+            inner.emit(KernelEvent::Disconnected("the kernel shut down".to_owned()));
+        }
+        _ => {}
+    }
+}
+
+impl KernelAdapter for SmlAdapter {
+    fn kernel_info(&self) -> KernelInfo {
+        self.inner.info.lock().unwrap().clone()
+    }
+
+    fn set_listener(&self, listener: Listener) {
+        *self.inner.listener.lock().unwrap() = Some(listener);
+    }
+
+    fn agents(&self) -> Result<Vec<String>, AdapterError> {
+        let reply = self.inner.call("get_agent_list", false, &[])?;
+        Ok(reply
+            .child("result")
+            .map(|r| {
+                r.children
+                    .iter()
+                    .filter(|c| c.name == "name")
+                    .map(|c| c.text.clone())
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    fn execute(&self, agent: &str, command: &str) -> Result<CommandOutput, AdapterError> {
+        let reply = self
+            .inner
+            .call("cmdline", true, &[("agent", agent), ("line", command)])?;
+        let text = result_text(&reply);
+        match reply.child("error") {
+            Some(error) if text.is_empty() => Ok(CommandOutput::error(error.all_text())),
+            Some(_) => Ok(CommandOutput::error(text)),
+            None => Ok(CommandOutput::ok(text)),
+        }
+    }
+
+    fn decision_count(&self, agent: &str) -> Result<u64, AdapterError> {
+        let reply = self.inner.call(
+            "get_run_state",
+            true,
+            &[("agent", agent), ("value", "decision")],
+        )?;
+        result_text(&reply)
+            .trim()
+            .parse()
+            .map_err(|_| AdapterError::Command("bad decision count".to_owned()))
+    }
+
+    fn create_agent(&self, name: &str) -> Result<(), AdapterError> {
+        self.inner
+            .call("create_agent", false, &[("name", name)])
+            .map(|_| ())
+    }
+
+    fn disconnect(&self) {
+        self.inner.close("closed by the debugger");
+    }
+}
+
+impl Drop for SmlAdapter {
+    fn drop(&mut self) {
+        self.inner.close("closed by the debugger");
+    }
+}

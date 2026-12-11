@@ -1,0 +1,25 @@
+# Counts forever: one decision per count, never halts. Used by the SML
+# speed test.
+
+sp {counter*propose*init
+   (state <s> ^superstate nil -^count)
+-->
+   (<s> ^operator <o> +)
+   (<o> ^name init)}
+
+sp {counter*apply*init
+   (state <s> ^operator.name init)
+-->
+   (<s> ^count 0)}
+
+sp {counter*propose*count
+   (state <s> ^count <c>)
+-->
+   (<s> ^operator <o> +)
+   (<o> ^name count)}
+
+sp {counter*apply*count
+   (state <s> ^operator.name count ^count <c>)
+-->
+   (<s> ^count <c> -)
+   (<s> ^count (+ <c> 1))}

@@ -1,0 +1,443 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type {
+  CoreClient,
+  FoldSpec,
+  SearchBy,
+  SearchResult,
+  TraceKind,
+  TraceRow,
+  TraceWindow,
+  ViewSpec,
+} from "./protocol";
+import { tokenize } from "./soarText";
+
+export const ROW_HEIGHT = 18;
+const OVERSCAN = 60;
+
+/** Kind filters, as the toolbar groups them. */
+export const KIND_GROUPS: { key: string; label: string; kinds: TraceKind[] }[] = [
+  { key: "decisions", label: "Decisions", kinds: ["decision", "state"] },
+  { key: "phases", label: "Phases", kinds: ["phase", "subphase"] },
+  { key: "firings", label: "Firings", kinds: ["firing", "retraction"] },
+  { key: "wm", label: "WM changes", kinds: ["wmeAdd", "wmeRemove"] },
+  { key: "prefs", label: "Preferences", kinds: ["preference"] },
+  { key: "print", label: "Print", kinds: ["print"] },
+  { key: "messages", label: "Messages", kinds: ["message", "warning", "error", "learning"] },
+  { key: "commands", label: "Commands", kinds: ["command", "output", "error"] },
+];
+
+const FOLD_OPTIONS: { key: keyof Omit<FoldSpec, "toggled">; label: string }[] = [
+  { key: "substates", label: "Substates" },
+  { key: "decisions", label: "Decisions" },
+  { key: "phases", label: "Phases" },
+  { key: "firings", label: "Firings" },
+];
+
+interface Props {
+  client: CoreClient;
+  threadId: number;
+  /** Changes whenever the trace may have changed. */
+  version: number;
+  /** Runs a command in the interaction window (for clicks on links). */
+  onCommand: (command: string) => void;
+  /** Reports a message for the status line. */
+  onNotice: (text: string) => void;
+}
+
+/**
+ * The structured trace: a virtualized view of the core's trace records with
+ * kind filters, folding, search and links. Only the visible rows are
+ * fetched, so a trace of millions of lines scrolls like a short one.
+ */
+export function TraceView({ client, threadId, version, onCommand, onNotice }: Props) {
+  const [groups, setGroups] = useState<Set<string>>(() => new Set(KIND_GROUPS.map((g) => g.key)));
+  const [fold, setFold] = useState<FoldSpec>({
+    decisions: false,
+    substates: false,
+    phases: false,
+    firings: false,
+    toggled: [],
+  });
+  const view: ViewSpec = useMemo(() => {
+    // An empty list means every kind.
+    const all = groups.size === KIND_GROUPS.length;
+    const kinds: TraceKind[] = all
+      ? []
+      : [...new Set(KIND_GROUPS.filter((g) => groups.has(g.key)).flatMap((g) => g.kinds))];
+    return { kinds, fold };
+  }, [groups, fold]);
+  const nothingShown = groups.size === 0;
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(600);
+  const [scrollTop, setScrollTop] = useState(0);
+  const follow = useRef(true);
+  const pendingRow = useRef<number | null>(null);
+  const [total, setTotal] = useState(0);
+  const [rows, setRows] = useState<Map<number, TraceRow>>(new Map());
+  const fetchSeq = useRef(0);
+
+  // Search
+  const [query, setQuery] = useState("");
+  const [searchBy, setSearchBy] = useState<SearchBy>("text");
+  const [hit, setHit] = useState<SearchResult | null>(null);
+
+  // Hover tooltip for identifiers
+  const [tip, setTip] = useState<{ x: number; y: number; text: string } | null>(null);
+  const tipTimer = useRef<number | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const measure = () => setHeight(el.clientHeight || 600);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const visibleCount = Math.ceil(height / ROW_HEIGHT) + 1;
+
+  const fetchWindow = useCallback(
+    async (start: number | undefined) => {
+      const seq = ++fetchSeq.current;
+      const count = visibleCount + 2 * OVERSCAN;
+      if (nothingShown) {
+        setTotal(0);
+        setRows(new Map());
+        return;
+      }
+      try {
+        const w = await client.request<TraceWindow>("soar/trace", {
+          threadId,
+          view,
+          start: start === undefined ? undefined : Math.max(0, start - OVERSCAN),
+          count,
+        });
+        if (seq !== fetchSeq.current) return;
+        const map = new Map<number, TraceRow>();
+        w.rows.forEach((r, i) => map.set(w.start + i, r));
+        setTotal(w.total);
+        setRows(map);
+      } catch (e) {
+        if (seq === fetchSeq.current) onNotice(String(e));
+      }
+    },
+    [client, threadId, view, nothingShown, visibleCount, onNotice],
+  );
+
+  // Refetch when the trace or the view changes.
+  useEffect(() => {
+    const target = pendingRow.current ?? Math.floor(scrollTop / ROW_HEIGHT);
+    void fetchWindow(follow.current ? undefined : target - (pendingRow.current === null ? 0 : Math.floor(visibleCount / 2)));
+    // scrollTop is read, not followed: scrolling fetches on its own below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchWindow, version]);
+
+  // Keep the end in view while following; otherwise scroll to a row asked
+  // for (a search hit) once the view is long enough to hold it.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    if (follow.current) {
+      el.scrollTop = total * ROW_HEIGHT;
+    } else if (pendingRow.current !== null && pendingRow.current < total) {
+      const top = Math.max(0, pendingRow.current * ROW_HEIGHT - height / 2);
+      pendingRow.current = null;
+      el.scrollTop = top;
+    }
+  }, [total, rows, height]);
+
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    setScrollTop(el.scrollTop);
+    follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - ROW_HEIGHT;
+    const first = Math.floor(el.scrollTop / ROW_HEIGHT);
+    const missing = !rows.has(first) || !rows.has(Math.min(total - 1, first + visibleCount));
+    if (missing) void fetchWindow(first);
+  };
+
+  const scrollToRow = (row: number, refetch: boolean) => {
+    follow.current = false;
+    pendingRow.current = row;
+    if (refetch) void fetchWindow(row - Math.floor(visibleCount / 2));
+  };
+
+  const toggleFold = (index: number) => {
+    setFold((f) => {
+      const toggled = f.toggled.includes(index)
+        ? f.toggled.filter((t) => t !== index)
+        : [...f.toggled, index];
+      return { ...f, toggled };
+    });
+  };
+
+  const search = async (backwards: boolean) => {
+    if (!query) return;
+    try {
+      const r = await client.request<SearchResult>("soar/traceSearch", {
+        threadId,
+        query,
+        by: searchBy,
+        from: hit?.index ?? undefined,
+        backwards,
+        view,
+      });
+      setHit(r);
+      if (r.unfold.length > 0) {
+        setFold((f) => {
+          const toggled = new Set(f.toggled);
+          for (const i of r.unfold) {
+            if (toggled.has(i)) toggled.delete(i);
+            else toggled.add(i);
+          }
+          return { ...f, toggled: [...toggled] };
+        });
+      }
+      // Unfolding refetches the view by itself.
+      if (r.row !== null) scrollToRow(r.row, r.unfold.length === 0);
+      else if (r.total === 0) onNotice(`No matches for ${query}`);
+    } catch (e) {
+      onNotice(String(e));
+    }
+  };
+
+  const exportTrace = async () => {
+    try {
+      const r = await client.request<{ path: string; lines: number }>("soar/traceExport", {
+        threadId,
+        view,
+      });
+      onNotice(`Exported ${r.lines} lines to ${r.path}`);
+    } catch (e) {
+      onNotice(String(e));
+    }
+  };
+
+  const clearTrace = async () => {
+    await client.request("soar/traceClear", { threadId }).catch((e: unknown) => onNotice(String(e)));
+    setFold((f) => ({ ...f, toggled: [] }));
+    setHit(null);
+  };
+
+  const hoverId = (id: string, e: React.MouseEvent) => {
+    const { clientX: x, clientY: y } = e;
+    window.clearTimeout(tipTimer.current);
+    tipTimer.current = window.setTimeout(() => {
+      client
+        .request<{ result: string }>("evaluate", {
+          expression: `print ${id}`,
+          context: "hover",
+          threadId,
+        })
+        .then((r) => setTip({ x, y, text: r.result.trim() }))
+        .catch(() => {});
+    }, 400);
+  };
+  const leaveId = () => {
+    window.clearTimeout(tipTimer.current);
+    setTip(null);
+  };
+
+  const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const last = Math.min(total, Math.floor(scrollTop / ROW_HEIGHT) + visibleCount + OVERSCAN);
+  const visible: [number, TraceRow][] = [];
+  for (let i = first; i < last; i++) {
+    const r = rows.get(i);
+    if (r) visible.push([i, r]);
+  }
+
+  return (
+    <div className="trace-view">
+      <div className="trace-toolbar" role="toolbar" aria-label="Trace filters">
+        <span className="group" aria-label="Show">
+          {KIND_GROUPS.map((g) => (
+            <label key={g.key} className={`chip ${groups.has(g.key) ? "on" : ""}`}>
+              <input
+                type="checkbox"
+                checked={groups.has(g.key)}
+                onChange={() =>
+                  setGroups((s) => {
+                    const n = new Set(s);
+                    if (n.has(g.key)) n.delete(g.key);
+                    else n.add(g.key);
+                    return n;
+                  })
+                }
+              />
+              {g.label}
+            </label>
+          ))}
+        </span>
+        <span className="group" aria-label="Fold">
+          Fold:
+          {FOLD_OPTIONS.map((o) => (
+            <label key={o.key} className={`chip ${fold[o.key] ? "on" : ""}`}>
+              <input
+                type="checkbox"
+                checked={fold[o.key]}
+                onChange={() => setFold((f) => ({ ...f, [o.key]: !f[o.key], toggled: [] }))}
+              />
+              {o.label}
+            </label>
+          ))}
+        </span>
+        <form
+          className="group search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void search(false);
+          }}
+        >
+          <select
+            aria-label="Search by"
+            value={searchBy}
+            onChange={(e) => {
+              setSearchBy(e.target.value as SearchBy);
+              setHit(null);
+            }}
+          >
+            <option value="text">Text</option>
+            <option value="rule">Rule</option>
+            <option value="operator">Operator</option>
+            <option value="identifier">Identifier</option>
+          </select>
+          <input
+            aria-label="Search trace"
+            placeholder="Search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setHit(null);
+            }}
+          />
+          <button type="button" title="Previous match" onClick={() => void search(true)}>
+            ↑
+          </button>
+          <button type="submit" title="Next match">
+            ↓
+          </button>
+          {hit && (
+            <span className="hits">{hit.total === 0 ? "no matches" : `${hit.ordinal} of ${hit.total}`}</span>
+          )}
+        </form>
+        <span className="group end">
+          <button type="button" onClick={() => void exportTrace()} title="Write the visible trace to a text file">
+            Export
+          </button>
+          <button type="button" onClick={() => void clearTrace()}>
+            Clear
+          </button>
+        </span>
+      </div>
+      <div className="trace" aria-label="Trace" ref={scroller} onScroll={onScroll}>
+        <div className="trace-spacer" style={{ height: total * ROW_HEIGHT }}>
+          {visible.map(([pos, r]) => (
+            <TraceLine
+              key={r.index}
+              row={r}
+              top={pos * ROW_HEIGHT}
+              isHit={hit?.index === r.index}
+              onToggle={() => toggleFold(r.index)}
+              onCommand={onCommand}
+              onOpenFile={(path, line) =>
+                void client.request("soar/openFile", { path, line }).catch((e: unknown) => onNotice(String(e)))
+              }
+              onHoverId={hoverId}
+              onLeaveId={leaveId}
+            />
+          ))}
+        </div>
+      </div>
+      {tip && (
+        <pre className="tooltip" style={{ left: tip.x + 12, top: tip.y + 12 }}>
+          {tip.text}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+interface LineProps {
+  row: TraceRow;
+  top: number;
+  isHit: boolean;
+  onToggle: () => void;
+  onCommand: (command: string) => void;
+  onOpenFile: (path: string, line: number) => void;
+  onHoverId: (id: string, e: React.MouseEvent) => void;
+  onLeaveId: () => void;
+}
+
+function TraceLine({ row, top, isHit, onToggle, onCommand, onOpenFile, onHoverId, onLeaveId }: LineProps) {
+  const folded = (row.hidden ?? 0) > 0;
+  const prefix =
+    row.kind === "decision" || row.kind === "state"
+      ? `${String(row.decision).padStart(5)}: `
+      : row.kind === "command"
+        ? "> "
+        : "";
+  const [firstLine = "", ...more] = row.text.split("\n");
+  let body: React.ReactNode;
+  if ((row.kind === "firing" || row.kind === "retraction") && row.rule) {
+    const verb = firstLine.slice(0, firstLine.length - row.rule.length);
+    body = (
+      <>
+        {verb}
+        <a className="rule" onClick={() => onCommand(`print ${row.rule}`)} title="Print this rule">
+          {row.rule}
+        </a>
+      </>
+    );
+  } else {
+    body = tokenize(firstLine).map((t, i) => {
+      if (t.kind === "id")
+        return (
+          <a
+            key={i}
+            className="id"
+            onClick={() => onCommand(`print ${t.text}`)}
+            onMouseEnter={(e) => onHoverId(t.text, e)}
+            onMouseLeave={onLeaveId}
+          >
+            {t.text}
+          </a>
+        );
+      if (t.kind === "file")
+        return (
+          <a key={i} className="file" onClick={() => onOpenFile(t.path, t.line)} title="Open the file">
+            {t.text}
+          </a>
+        );
+      return <span key={i}>{t.text}</span>;
+    });
+  }
+  return (
+    <div
+      className={`line k-${row.kind}${isHit ? " hit" : ""}`}
+      style={{ top, paddingLeft: 4 + row.level * 14 }}
+      title={more.length > 0 ? row.text : undefined}
+      data-index={row.index}
+    >
+      {row.foldable ? (
+        <button
+          type="button"
+          className="fold"
+          aria-label={folded ? "Unfold line" : "Fold line"}
+          aria-expanded={!folded}
+          onClick={onToggle}
+        >
+          {folded ? "▸" : "▾"}
+        </button>
+      ) : (
+        <span className="fold" />
+      )}
+      <span className="prefix">{prefix}</span>
+      {body}
+      {more.length > 0 && <span className="more"> (+{more.length} lines)</span>}
+      {folded && <span className="hidden-count"> … {row.hidden} lines</span>}
+    </div>
+  );
+}

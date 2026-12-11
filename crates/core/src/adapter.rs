@@ -2,25 +2,75 @@
 //!
 //! Views and clients never reach a kernel directly; switching from Soar 9.6
 //! to Soar-Lite changes only which [`KernelAdapter`] the session holds.
+//!
+//! Adapters are shared between threads: a run blocks the thread that asked
+//! for it, while another thread can still stop it or type commands. Anything
+//! the kernel reports on its own (trace output, runs starting and stopping,
+//! agents coming and going) reaches the session through a [`Listener`].
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use thiserror::Error;
+
+use crate::trace::{TraceItem, TraceKind};
 
 /// How far a run request should go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunUnit {
     Phase,
     Decision,
+    /// Until the next output command.
+    Output,
     /// Run until stopped, halted or a breakpoint is hit.
     Forever,
 }
 
+/// A run request: a unit, how many of it, and whether every agent runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRequest {
+    pub unit: RunUnit,
+    pub count: u64,
+    /// Run only the named agent (`run --self`), not every agent.
+    pub only_this_agent: bool,
+}
+
+impl RunRequest {
+    pub fn new(unit: RunUnit, count: u64) -> Self {
+        Self {
+            unit,
+            count,
+            only_this_agent: false,
+        }
+    }
+
+    /// The Soar command line for this request.
+    pub fn command_line(&self) -> String {
+        let mut line = String::from("run");
+        match self.unit {
+            RunUnit::Phase => line.push_str(&format!(" -p {}", self.count)),
+            RunUnit::Decision => line.push_str(&format!(" -d {}", self.count)),
+            RunUnit::Output => line.push_str(&format!(" -o {}", self.count)),
+            RunUnit::Forever => {}
+        }
+        if self.only_this_agent {
+            line.push_str(" --self");
+        }
+        line
+    }
+}
+
 /// Errors an adapter can report.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq, Clone)]
 pub enum AdapterError {
     #[error("no agent named {0}")]
     NoSuchAgent(String),
     #[error("kernel connection lost: {0}")]
     Disconnected(String),
+    #[error("could not connect to the kernel: {0}")]
+    Connect(String),
     #[error("{0}")]
     Command(String),
 }
@@ -34,47 +84,223 @@ pub struct KernelInfo {
     pub supports_step_back: bool,
 }
 
+/// What a command printed, and whether the kernel reported it as an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl CommandOutput {
+    pub fn ok(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: false,
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: true,
+        }
+    }
+}
+
+/// Something the kernel reported without being asked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KernelEvent {
+    /// Trace output from one agent, already parsed into items.
+    Trace {
+        agent: String,
+        items: Vec<TraceItem>,
+    },
+    /// The kernel started running (any agent).
+    RunStarted,
+    /// The kernel stopped running.
+    RunStopped,
+    AgentCreated(String),
+    AgentDestroyed(String),
+    /// The connection closed or the kernel shut down.
+    Disconnected(String),
+}
+
+/// Receives kernel events. Called on the adapter's own threads, so it must
+/// return quickly and must not call back into the adapter synchronously.
+pub type Listener = Arc<dyn Fn(KernelEvent) + Send + Sync>;
+
 /// A connection to one Soar kernel, which may hold several agents.
-pub trait KernelAdapter: Send {
+pub trait KernelAdapter: Send + Sync {
     fn kernel_info(&self) -> KernelInfo;
+
+    /// Sets the function that receives kernel events, replacing any earlier one.
+    fn set_listener(&self, listener: Listener);
 
     /// Names of the agents in the kernel.
     fn agents(&self) -> Result<Vec<String>, AdapterError>;
 
-    /// Runs a command-line command (`print s1`, `source foo.soar`, ...) in an
-    /// agent and returns its output.
-    fn execute(&mut self, agent: &str, command: &str) -> Result<String, AdapterError>;
+    /// Runs a command-line command (`print s1`, `source foo.soar`, `run 5`)
+    /// in an agent and returns its output. A run command blocks until the
+    /// run ends.
+    fn execute(&self, agent: &str, command: &str) -> Result<CommandOutput, AdapterError>;
 
-    /// Runs the agent by one unit, or until stopped. Returns the decision
-    /// count afterwards.
-    fn run(&mut self, agent: &str, unit: RunUnit) -> Result<u64, AdapterError>;
+    /// Runs the agent (or every agent). Blocks until the run ends.
+    fn run(&self, agent: &str, request: RunRequest) -> Result<CommandOutput, AdapterError> {
+        self.execute(agent, &request.command_line())
+    }
 
-    /// Asks a running agent to stop at the next safe point.
-    fn stop(&mut self, agent: &str) -> Result<(), AdapterError>;
+    /// Asks a running kernel to stop at the next safe point.
+    fn stop(&self, agent: &str) -> Result<(), AdapterError> {
+        self.execute(agent, "stop-soar").map(|_| ())
+    }
+
+    /// The agent's decision count.
+    fn decision_count(&self, agent: &str) -> Result<u64, AdapterError>;
+
+    /// Creates a new agent in the kernel.
+    fn create_agent(&self, name: &str) -> Result<(), AdapterError>;
+
+    /// Closes the connection. Later calls fail with `Disconnected`.
+    fn disconnect(&self);
 }
 
 /// An in-memory kernel for tests and for running the app without Soar.
 ///
-/// It knows one agent, counts decisions and echoes commands.
-#[derive(Debug, Default)]
+/// It starts with one agent, `soar1`. Each decision selects a `wait`
+/// operator and, at higher watch levels, also traces phases and a firing.
+/// It understands `run` (with `-d`, `-p` and a count), `stop-soar`,
+/// `watch N`, `print --all --name` and echoes anything else.
 pub struct FakeKernel {
-    decisions: u64,
+    state: Mutex<FakeState>,
+    stop_requested: AtomicBool,
+    listener: Mutex<Option<Listener>>,
+    /// Delay between decisions of an unbounded run, so it can be stopped.
+    forever_delay: Duration,
+}
+
+struct FakeState {
+    agents: Vec<String>,
+    decisions: HashMap<String, u64>,
+    watch: u32,
+    running: bool,
+    connected: bool,
+}
+
+impl Default for FakeKernel {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FakeKernel {
     pub const AGENT: &'static str = "soar1";
+    /// An unbounded run stops by itself after this many decisions.
+    pub const FOREVER_LIMIT: u64 = 2_000;
 
     pub fn new() -> Self {
-        Self::default()
+        Self::with_delay(Duration::from_millis(5))
+    }
+
+    pub fn with_delay(forever_delay: Duration) -> Self {
+        Self {
+            state: Mutex::new(FakeState {
+                agents: vec![Self::AGENT.to_owned()],
+                decisions: HashMap::from([(Self::AGENT.to_owned(), 0)]),
+                watch: 1,
+                running: false,
+                connected: true,
+            }),
+            stop_requested: AtomicBool::new(false),
+            listener: Mutex::new(None),
+            forever_delay,
+        }
+    }
+
+    fn emit(&self, event: KernelEvent) {
+        let listener = self.listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener(event);
+        }
     }
 
     fn check(&self, agent: &str) -> Result<(), AdapterError> {
-        if agent == Self::AGENT {
+        let state = self.state.lock().unwrap();
+        if !state.connected {
+            return Err(AdapterError::Disconnected("closed".to_owned()));
+        }
+        if state.agents.iter().any(|a| a == agent) {
             Ok(())
         } else {
             Err(AdapterError::NoSuchAgent(agent.to_owned()))
         }
     }
+
+    /// Runs `count` decisions (or phases, counted as decisions here).
+    fn fake_run(&self, agent: &str, count: Option<u64>, phases: bool) -> CommandOutput {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.running {
+                return CommandOutput::error("The kernel is already running.");
+            }
+            state.running = true;
+        }
+        self.stop_requested.store(false, Ordering::SeqCst);
+        self.emit(KernelEvent::RunStarted);
+        let limit = count.unwrap_or(Self::FOREVER_LIMIT);
+        let mut done = 0;
+        let mut interrupted = false;
+        while done < limit {
+            if self.stop_requested.swap(false, Ordering::SeqCst) {
+                interrupted = true;
+                break;
+            }
+            let (decision, watch, agents) = {
+                let mut state = self.state.lock().unwrap();
+                let agents = state.agents.clone();
+                for a in &agents {
+                    *state.decisions.entry(a.clone()).or_default() += 1;
+                }
+                (state.decisions[agent], state.watch, agents)
+            };
+            for a in agents {
+                self.emit(KernelEvent::Trace {
+                    agent: a,
+                    items: fake_decision_items(decision, watch),
+                });
+            }
+            done += 1;
+            if count.is_none() {
+                std::thread::sleep(self.forever_delay);
+            }
+        }
+        if interrupted {
+            self.emit(KernelEvent::Trace {
+                agent: agent.to_owned(),
+                items: vec![TraceItem::new(TraceKind::Message, "Interrupt received.")],
+            });
+        }
+        self.state.lock().unwrap().running = false;
+        self.emit(KernelEvent::RunStopped);
+        let unit = if phases { "phase" } else { "decision cycle" };
+        let plural = if done == 1 { "" } else { "s" };
+        CommandOutput::ok(format!("--> {done} {unit}{plural} executed."))
+    }
+}
+
+fn fake_decision_items(decision: u64, watch: u32) -> Vec<TraceItem> {
+    let mut items = Vec::new();
+    if watch >= 2 {
+        items.push(TraceItem::phase("propose"));
+    }
+    if watch >= 3 {
+        items.push(TraceItem::firing("fake*propose*wait", false));
+    }
+    let id = format!("O{decision}");
+    items.push(TraceItem::operator(decision, 1, &id, "wait"));
+    if watch >= 2 {
+        items.push(TraceItem::phase("apply"));
+    }
+    items
 }
 
 impl KernelAdapter for FakeKernel {
@@ -85,30 +311,83 @@ impl KernelAdapter for FakeKernel {
         }
     }
 
+    fn set_listener(&self, listener: Listener) {
+        *self.listener.lock().unwrap() = Some(listener);
+    }
+
     fn agents(&self) -> Result<Vec<String>, AdapterError> {
-        Ok(vec![Self::AGENT.to_owned()])
-    }
-
-    fn execute(&mut self, agent: &str, command: &str) -> Result<String, AdapterError> {
-        self.check(agent)?;
-        let command = command.trim();
-        if command.is_empty() {
-            return Err(AdapterError::Command("empty command".to_owned()));
+        let state = self.state.lock().unwrap();
+        if !state.connected {
+            return Err(AdapterError::Disconnected("closed".to_owned()));
         }
-        Ok(format!("fake: {command}"))
+        Ok(state.agents.clone())
     }
 
-    fn run(&mut self, agent: &str, unit: RunUnit) -> Result<u64, AdapterError> {
+    fn execute(&self, agent: &str, command: &str) -> Result<CommandOutput, AdapterError> {
         self.check(agent)?;
-        self.decisions += match unit {
-            RunUnit::Phase | RunUnit::Decision => 1,
-            RunUnit::Forever => 10,
-        };
-        Ok(self.decisions)
+        let words: Vec<&str> = command.split_whitespace().collect();
+        match words.as_slice() {
+            [] => Ok(CommandOutput::error("empty command")),
+            ["run", rest @ ..] => {
+                let phases = rest.contains(&"-p");
+                let count = rest.iter().find_map(|w| w.parse::<u64>().ok());
+                let bounded = count.is_some() || rest.iter().any(|w| matches!(*w, "-d" | "-p"));
+                Ok(self.fake_run(
+                    agent,
+                    if bounded {
+                        Some(count.unwrap_or(1))
+                    } else {
+                        None
+                    },
+                    phases,
+                ))
+            }
+            ["stop-soar" | "stop" | "interrupt", ..] => {
+                self.stop_requested.store(true, Ordering::SeqCst);
+                Ok(CommandOutput::ok(""))
+            }
+            ["watch" | "w" | "trace", level] => match level.parse::<u32>() {
+                Ok(level) => {
+                    self.state.lock().unwrap().watch = level;
+                    Ok(CommandOutput::ok(format!("Trace level {level} enabled")))
+                }
+                Err(_) => Ok(CommandOutput::error(format!("bad watch level: {level}"))),
+            },
+            ["print", "--all", "--name"] => Ok(CommandOutput::ok(
+                "fake*propose*wait \nfake*apply*wait \n".to_owned(),
+            )),
+            ["source", file] => Ok(CommandOutput::error(format!(
+                "Could not open file\n\t{file}:1\nError while sourcing file"
+            ))),
+            _ => Ok(CommandOutput::ok(format!("fake: {}", command.trim()))),
+        }
     }
 
-    fn stop(&mut self, agent: &str) -> Result<(), AdapterError> {
-        self.check(agent)
+    fn decision_count(&self, agent: &str) -> Result<u64, AdapterError> {
+        self.check(agent)?;
+        Ok(self.state.lock().unwrap().decisions[agent])
+    }
+
+    fn create_agent(&self, name: &str) -> Result<(), AdapterError> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.agents.iter().any(|a| a == name) {
+                return Err(AdapterError::Command(format!(
+                    "agent {name} already exists"
+                )));
+            }
+            state.agents.push(name.to_owned());
+            state.decisions.insert(name.to_owned(), 0);
+        }
+        self.emit(KernelEvent::AgentCreated(name.to_owned()));
+        Ok(())
+    }
+
+    fn disconnect(&self) {
+        self.state.lock().unwrap().connected = false;
+        self.emit(KernelEvent::Disconnected(
+            "closed by the debugger".to_owned(),
+        ));
     }
 }
 
@@ -117,15 +396,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fake_kernel_counts_decisions() {
-        let mut k = FakeKernel::new();
-        assert_eq!(k.run("soar1", RunUnit::Decision), Ok(1));
-        assert_eq!(k.run("soar1", RunUnit::Forever), Ok(11));
+    fn run_request_command_lines() {
+        assert_eq!(
+            RunRequest::new(RunUnit::Decision, 1).command_line(),
+            "run -d 1"
+        );
+        assert_eq!(
+            RunRequest::new(RunUnit::Phase, 3).command_line(),
+            "run -p 3"
+        );
+        assert_eq!(RunRequest::new(RunUnit::Forever, 0).command_line(), "run");
+        let mut r = RunRequest::new(RunUnit::Output, 1);
+        r.only_this_agent = true;
+        assert_eq!(r.command_line(), "run -o 1 --self");
+    }
+
+    #[test]
+    fn fake_kernel_counts_decisions_and_traces() {
+        let k = FakeKernel::new();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        k.set_listener(Arc::new(move |e| sink.lock().unwrap().push(e)));
+        let out = k
+            .run("soar1", RunRequest::new(RunUnit::Decision, 2))
+            .unwrap();
+        assert_eq!(out.text, "--> 2 decision cycles executed.");
+        assert_eq!(k.decision_count("soar1"), Ok(2));
+        let events = events.lock().unwrap();
+        assert_eq!(events.first(), Some(&KernelEvent::RunStarted));
+        assert_eq!(events.last(), Some(&KernelEvent::RunStopped));
+        assert_eq!(events.len(), 4);
+    }
+
+    #[test]
+    fn fake_kernel_stops_an_unbounded_run() {
+        let k = Arc::new(FakeKernel::new());
+        let runner = {
+            let k = k.clone();
+            std::thread::spawn(move || k.execute("soar1", "run").unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(30));
+        k.stop("soar1").unwrap();
+        let out = runner.join().unwrap();
+        let n = k.decision_count("soar1").unwrap();
+        assert!(
+            n > 0 && n < FakeKernel::FOREVER_LIMIT,
+            "ran {n} decisions: {out:?}"
+        );
     }
 
     #[test]
     fn fake_kernel_rejects_unknown_agent() {
-        let mut k = FakeKernel::new();
+        let k = FakeKernel::new();
         assert_eq!(
             k.execute("nobody", "print s1"),
             Err(AdapterError::NoSuchAgent("nobody".to_owned()))

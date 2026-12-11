@@ -1,28 +1,51 @@
-//! The desktop app: hosts the debugger core in-process and passes the UI's
-//! protocol messages to it through one Tauri command, `dap`.
+//! The desktop app: hosts the debugger core in-process. The UI sends
+//! protocol requests through one Tauri command, `dap`, which returns the
+//! response (and any events it caused at once); events the core sends later
+//! (trace growth, `stopped`, `terminated`) arrive as `dap-event` window
+//! events.
 
-use std::sync::Mutex;
-
-use soar_debugger_core::adapter::FakeKernel;
 use soar_debugger_core::protocol::Message;
 use soar_debugger_core::session::Session;
+use tauri::{Emitter, Manager};
 
-struct Core(Mutex<Session>);
+struct Core(Session);
 
 /// Handles one protocol message from the UI and returns the replies.
+///
+/// Runs on a blocking thread: some requests (a typed `run`, `launch`) wait
+/// on the kernel, and other requests (such as `pause`) must still be served
+/// meanwhile.
 #[tauri::command]
-fn dap(message: Message, core: tauri::State<'_, Core>) -> Result<Vec<Message>, String> {
-    let mut session = core.0.lock().map_err(|e| e.to_string())?;
-    Ok(session.handle(message))
+async fn dap(message: Message, core: tauri::State<'_, Core>) -> Result<Vec<Message>, String> {
+    let session = core.0.clone();
+    tauri::async_runtime::spawn_blocking(move || session.handle(message))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Stage 1 replaces the fake kernel with the SML adapter.
-    let session = Session::new(Box::new(FakeKernel::new()));
     tauri::Builder::default()
-        .manage(Core(Mutex::new(session)))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let session = Session::new(std::sync::Arc::new(move |event: Message| {
+                let _ = handle.emit("dap-event", event);
+            }));
+            app.manage(Core(session));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![dap])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                // Detach, and stop a kernel the debugger launched.
+                let session = window.state::<Core>().0.clone();
+                let _ = session.handle(Message::Request(soar_debugger_core::protocol::Request {
+                    seq: 0,
+                    command: "disconnect".into(),
+                    arguments: serde_json::Value::Null,
+                }));
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running the Soar debugger");
 }

@@ -1,39 +1,230 @@
-//! A client session: turns protocol requests into kernel adapter calls.
+//! A client session: turns protocol requests into kernel adapter calls, and
+//! kernel events into protocol events.
 //!
-//! The skeleton handles the DAP requests needed to prove the wiring:
-//! `initialize`, `threads` (one thread per agent), `evaluate` (a command
-//! typed in the interaction window), `next` (step one decision),
-//! `continue`, `pause` and `disconnect`.
+//! Standard DAP requests keep their DAP meaning:
+//!
+//! | Request | Does |
+//! | --- | --- |
+//! | `initialize`, `configurationDone` | capabilities |
+//! | `attach` `{host, port}` or `{kernel: "fake"}` | connects to a running kernel |
+//! | `launch` `{soarPath, port, source}` | starts `soar -l` and attaches to it |
+//! | `threads` | one thread per agent |
+//! | `evaluate` `{expression, threadId, context}` | runs a command; `repl` context records it in the trace |
+//! | `next` / `stepIn` / `stepOut` / `continue` | run one decision / one phase / until output / until stopped |
+//! | `pause` | stops a run |
+//! | `completions` | command, rule and identifier completion |
+//! | `disconnect`, `terminate` | detaches (and stops a launched kernel) |
+//!
+//! The debugger's own requests start with `soar/`: `soar/run` (run N of a
+//! unit), `soar/trace` (a window of a trace view), `soar/traceLocate`,
+//! `soar/traceSearch`, `soar/traceExport`, `soar/traceClear`,
+//! `soar/createAgent` and `soar/openFile`.
+//!
+//! Events: `initialized`, `continued`, `stopped` (with `soar.decisions` per
+//! thread), `thread`, `output`, `terminated`, and `soar/traceChanged`
+//! (sent at most every 50 ms per agent while its trace grows).
+//!
+//! Requests that run the kernel answer at once and run on a thread of their
+//! own, so `pause` and other requests are served while the kernel runs.
 
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::VERSION;
-use crate::adapter::{AdapterError, KernelAdapter, RunUnit};
+use crate::adapter::{
+    AdapterError, CommandOutput, FakeKernel, KernelAdapter, KernelEvent, RunRequest, RunUnit,
+};
+use crate::launch::LaunchedKernel;
 use crate::protocol::{Event, Message, Request, Response};
+use crate::sml::{DEFAULT_PORT, SmlAdapter};
+use crate::trace::{
+    SearchBy, TraceItem, TraceKind, TraceRecord, TraceStore, ViewRow, ViewSpec, is_identifier,
+};
 
-pub struct Session {
-    adapter: Box<dyn KernelAdapter>,
-    next_seq: i64,
-    disconnected: bool,
+/// Receives the messages a session sends on its own (events).
+pub type Sink = Arc<dyn Fn(Message) + Send + Sync>;
+
+/// How often trace growth is reported.
+const TRACE_NOTIFY_INTERVAL: Duration = Duration::from_millis(50);
+/// The most trace rows one `soar/trace` request returns.
+const MAX_WINDOW: u64 = 5_000;
+
+/// Commands that take a rule name, for completion.
+const RULE_COMMANDS: [&str; 12] = [
+    "print",
+    "p",
+    "excise",
+    "ex",
+    "matches",
+    "firing-counts",
+    "fc",
+    "pbreak",
+    "pwatch",
+    "pw",
+    "production",
+    "explain",
+];
+
+/// Soar 9.6's commands and common aliases, used for completion until the
+/// kernel's own list has been read.
+const DEFAULT_COMMANDS: [&str; 46] = [
+    "alias",
+    "cd",
+    "chunk",
+    "debug",
+    "decide",
+    "dirs",
+    "echo",
+    "epmem",
+    "explain",
+    "file-system",
+    "gp",
+    "help",
+    "load",
+    "ls",
+    "output",
+    "popd",
+    "preferences",
+    "print",
+    "production",
+    "pushd",
+    "pwd",
+    "rl",
+    "run",
+    "save",
+    "smem",
+    "soar",
+    "sp",
+    "stats",
+    "svs",
+    "trace",
+    "visualize",
+    "wm",
+    "excise",
+    "firing-counts",
+    "init-soar",
+    "interrupt",
+    "matches",
+    "pbreak",
+    "source",
+    "step",
+    "stop-soar",
+    "watch",
+    "wmes",
+    "srand",
+    "select",
+    "exit",
+];
+
+struct AgentThread {
+    id: i64,
+    name: String,
+    trace: TraceStore,
+    dirty: bool,
+    /// The last view computed, valid while the trace length is unchanged.
+    view_cache: Option<(ViewSpec, u64, Arc<Vec<ViewRow>>)>,
 }
 
-impl Session {
-    pub fn new(adapter: Box<dyn KernelAdapter>) -> Self {
-        Self {
-            adapter,
-            next_seq: 1,
-            disconnected: false,
+impl AgentThread {
+    fn view(&mut self, spec: &ViewSpec) -> Arc<Vec<ViewRow>> {
+        let len = self.trace.len();
+        if let Some((cached, cached_len, rows)) = &self.view_cache
+            && cached == spec
+            && *cached_len == len
+        {
+            return rows.clone();
         }
+        let rows = Arc::new(self.trace.view(spec));
+        self.view_cache = Some((spec.clone(), len, rows.clone()));
+        rows
+    }
+}
+
+#[derive(Default)]
+struct State {
+    adapter: Option<Arc<dyn KernelAdapter>>,
+    launched: Option<LaunchedKernel>,
+    threads: Vec<AgentThread>,
+    next_thread_id: i64,
+    running: bool,
+    stop_reason: &'static str,
+    /// Command names from the kernel's `help` and `alias`, read once.
+    commands: Option<Vec<String>>,
+}
+
+impl State {
+    fn thread_by_name(&mut self, name: &str) -> &mut AgentThread {
+        if let Some(i) = self.threads.iter().position(|t| t.name == name) {
+            return &mut self.threads[i];
+        }
+        self.next_thread_id += 1;
+        self.threads.push(AgentThread {
+            id: self.next_thread_id,
+            name: name.to_owned(),
+            trace: TraceStore::new(),
+            dirty: false,
+            view_cache: None,
+        });
+        self.threads.last_mut().expect("just pushed")
+    }
+
+    fn thread(&mut self, id: i64) -> Option<&mut AgentThread> {
+        self.threads.iter_mut().find(|t| t.id == id)
+    }
+}
+
+struct Shared {
+    sink: Sink,
+    seq: AtomicI64,
+    disconnected: AtomicBool,
+    state: Mutex<State>,
+}
+
+/// One client's session.
+#[derive(Clone)]
+pub struct Session {
+    shared: Arc<Shared>,
+}
+
+type Outcome = Result<Value, String>;
+
+impl Session {
+    /// A session with no kernel; the client attaches or launches one.
+    pub fn new(sink: Sink) -> Self {
+        let shared = Arc::new(Shared {
+            sink,
+            seq: AtomicI64::new(1),
+            disconnected: AtomicBool::new(false),
+            state: Mutex::new(State::default()),
+        });
+        let weak = Arc::downgrade(&shared);
+        std::thread::Builder::new()
+            .name("trace-notify".into())
+            .spawn(move || notify_loop(&weak))
+            .expect("start the trace notifier");
+        Self { shared }
+    }
+
+    /// A session already attached to `adapter`, for tests and embedding.
+    pub fn with_adapter(adapter: Arc<dyn KernelAdapter>, sink: Sink) -> Result<Self, String> {
+        let session = Self::new(sink);
+        session.install(adapter, None).map_err(|e| e.to_string())?;
+        Ok(session)
     }
 
     /// True once the client has sent `disconnect`.
     pub fn is_disconnected(&self) -> bool {
-        self.disconnected
+        self.shared.disconnected.load(Ordering::SeqCst)
     }
 
     /// Handles one incoming message and returns the messages to send back:
-    /// the response first, then any events.
-    pub fn handle(&mut self, message: Message) -> Vec<Message> {
+    /// the response first, then any events it caused at once. Later events
+    /// go to the sink.
+    pub fn handle(&self, message: Message) -> Vec<Message> {
         match message {
             Message::Request(request) => self.handle_request(request),
             // Clients send only requests; ignore anything else.
@@ -41,116 +232,564 @@ impl Session {
         }
     }
 
-    fn handle_request(&mut self, req: Request) -> Vec<Message> {
+    /// Sends `soar/traceChanged` for every trace that grew since the last one.
+    pub fn flush_trace_events(&self) {
+        self.shared.flush_trace_events();
+    }
+
+    fn handle_request(&self, req: Request) -> Vec<Message> {
         let mut events = Vec::new();
         let result = self.dispatch(&req, &mut events);
         let response = match result {
-            Ok(body) => self.response(&req, true, None, body),
-            Err(message) => self.response(&req, false, Some(message), Value::Null),
+            Ok(body) => self.shared.response(&req, true, None, body),
+            Err(message) => self
+                .shared
+                .response(&req, false, Some(message), Value::Null),
         };
         let mut out = vec![response];
         out.extend(
             events
                 .into_iter()
-                .map(|(event, body)| self.event(event, body)),
+                .map(|(event, body)| self.shared.event(event, body)),
         );
         out
     }
 
-    fn dispatch(
-        &mut self,
-        req: &Request,
-        events: &mut Vec<(&'static str, Value)>,
-    ) -> Result<Value, String> {
+    fn adapter(&self) -> Result<Arc<dyn KernelAdapter>, String> {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .adapter
+            .clone()
+            .ok_or_else(|| "not attached to a kernel".to_owned())
+    }
+
+    /// The agent named by the request's `threadId`, or the first agent.
+    fn agent_arg(&self, req: &Request) -> Result<(i64, String), String> {
+        let state = self.shared.state.lock().unwrap();
+        let thread = match req.arguments.get("threadId").and_then(Value::as_i64) {
+            Some(id) => state.threads.iter().find(|t| t.id == id),
+            None => state.threads.first(),
+        };
+        thread
+            .map(|t| (t.id, t.name.clone()))
+            .ok_or_else(|| match req.arguments.get("threadId") {
+                Some(id) => format!("no thread {id}"),
+                None => "the kernel has no agents".to_owned(),
+            })
+    }
+
+    fn dispatch(&self, req: &Request, events: &mut Vec<(&'static str, Value)>) -> Outcome {
+        let args = &req.arguments;
         match req.command.as_str() {
             "initialize" => {
-                let info = self.adapter.kernel_info();
                 events.push(("initialized", Value::Null));
+                let kernel = self
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .adapter
+                    .as_ref()
+                    .map(|a| a.kernel_info());
                 Ok(json!({
                     "supportsConfigurationDoneRequest": true,
-                    "supportsStepBack": info.supports_step_back,
-                    "supportsEvaluateForHovers": false,
-                    "soar": { "coreVersion": VERSION, "kernel": info.name },
+                    "supportsStepBack": kernel.as_ref().is_some_and(|k| k.supports_step_back),
+                    "supportsEvaluateForHovers": true,
+                    "supportsCompletionsRequest": true,
+                    "supportsTerminateRequest": true,
+                    "completionTriggerCharacters": [" "],
+                    "soar": {
+                        "coreVersion": VERSION,
+                        "kernel": kernel.map(|k| k.name),
+                    },
                 }))
             }
             "configurationDone" => Ok(Value::Null),
+            "attach" => {
+                let adapter: Arc<dyn KernelAdapter> =
+                    if args.get("kernel").and_then(Value::as_str) == Some("fake") {
+                        Arc::new(FakeKernel::new())
+                    } else {
+                        let host = args
+                            .get("host")
+                            .and_then(Value::as_str)
+                            .unwrap_or("127.0.0.1");
+                        let port = port_arg(args)?.unwrap_or(DEFAULT_PORT);
+                        Arc::new(SmlAdapter::connect(host, port).map_err(|e| e.to_string())?)
+                    };
+                self.install(adapter, None).map_err(|e| e.to_string())
+            }
+            "launch" => {
+                let soar = args
+                    .get("soarPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or("soar");
+                let launched =
+                    LaunchedKernel::start(soar, port_arg(args)?).map_err(|e| e.to_string())?;
+                let adapter =
+                    SmlAdapter::connect("127.0.0.1", launched.port).map_err(|e| e.to_string())?;
+                let body = self
+                    .install(Arc::new(adapter), Some(launched))
+                    .map_err(|e| e.to_string())?;
+                let sources: Vec<String> = match args.get("source") {
+                    Some(Value::String(s)) => vec![s.clone()],
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if let Ok((_, agent)) = self.agent_arg(req) {
+                    for file in sources {
+                        self.run_command(&agent, &format!("source {}", quote(&file)), true)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                Ok(body)
+            }
             "threads" => {
-                let agents = self.adapter.agents().map_err(err)?;
-                let threads: Vec<Value> = agents
+                let state = self.shared.state.lock().unwrap();
+                let threads: Vec<Value> = state
+                    .threads
                     .iter()
-                    .enumerate()
-                    .map(|(i, name)| json!({ "id": i as i64 + 1, "name": name }))
+                    .map(|t| json!({ "id": t.id, "name": t.name }))
                     .collect();
                 Ok(json!({ "threads": threads }))
             }
             "evaluate" => {
-                let agent = self.agent_arg(req)?;
-                let expr = req
-                    .arguments
+                let (_, agent) = self.agent_arg(req)?;
+                let expr = args
                     .get("expression")
                     .and_then(Value::as_str)
                     .ok_or("evaluate needs an expression")?;
-                let output = self.adapter.execute(&agent, expr).map_err(err)?;
-                Ok(json!({ "result": output, "variablesReference": 0 }))
+                let context = args
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .unwrap_or("repl");
+                let out = self
+                    .run_command(&agent, expr, context == "repl")
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "result": out.text,
+                    "variablesReference": 0,
+                    "soar": { "isError": out.is_error },
+                }))
             }
-            "next" | "stepIn" => {
-                let agent = self.agent_arg(req)?;
-                let decision = self.adapter.run(&agent, RunUnit::Decision).map_err(err)?;
-                events.push(("stopped", stopped_body("step", decision)));
-                Ok(Value::Null)
-            }
+            "next" => self.start_run(req, RunRequest::new(RunUnit::Decision, 1), "step"),
+            "stepIn" => self.start_run(req, RunRequest::new(RunUnit::Phase, 1), "step"),
+            "stepOut" => self.start_run(req, RunRequest::new(RunUnit::Output, 1), "step"),
             "continue" => {
-                let agent = self.agent_arg(req)?;
-                let decision = self.adapter.run(&agent, RunUnit::Forever).map_err(err)?;
-                events.push(("stopped", stopped_body("pause", decision)));
-                Ok(json!({ "allThreadsContinued": false }))
+                let mut run = RunRequest::new(RunUnit::Forever, 0);
+                run.only_this_agent =
+                    args.get("singleThread").and_then(Value::as_bool) == Some(true);
+                self.start_run(req, run, "pause")?;
+                Ok(json!({ "allThreadsContinued": !run.only_this_agent }))
+            }
+            "soar/run" => {
+                let unit = match args
+                    .get("unit")
+                    .and_then(Value::as_str)
+                    .unwrap_or("decision")
+                {
+                    "phase" => RunUnit::Phase,
+                    "decision" => RunUnit::Decision,
+                    "output" => RunUnit::Output,
+                    "forever" => RunUnit::Forever,
+                    other => return Err(format!("unknown run unit: {other}")),
+                };
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(1);
+                let mut run = RunRequest::new(unit, count);
+                run.only_this_agent =
+                    args.get("onlyThisAgent").and_then(Value::as_bool) == Some(true);
+                let reason = if unit == RunUnit::Forever {
+                    "pause"
+                } else {
+                    "step"
+                };
+                self.start_run(req, run, reason)
             }
             "pause" => {
-                let agent = self.agent_arg(req)?;
-                self.adapter.stop(&agent).map_err(err)?;
+                let (_, agent) = self.agent_arg(req)?;
+                let adapter = self.adapter()?;
+                self.shared.state.lock().unwrap().stop_reason = "pause";
+                adapter.stop(&agent).map_err(|e| e.to_string())?;
                 Ok(Value::Null)
             }
-            "disconnect" => {
-                self.disconnected = true;
+            "completions" => self.completions(req),
+            "soar/trace" => {
+                let (id, _) = self.agent_arg(req)?;
+                let spec = view_arg(args)?;
+                let count = args
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(200)
+                    .min(MAX_WINDOW);
+                let mut state = self.shared.state.lock().unwrap();
+                let thread = state.thread(id).ok_or("no such thread")?;
+                let rows = thread.view(&spec);
+                let total = rows.len() as u64;
+                // Without a start, return the end of the view.
+                let start = args
+                    .get("start")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| total.saturating_sub(count))
+                    .min(total);
+                let end = (start + count).min(total);
+                let window: Vec<Value> = rows[start as usize..end as usize]
+                    .iter()
+                    .filter_map(|row| {
+                        thread
+                            .trace
+                            .get(row.index)
+                            .map(|record| row_json(record, row))
+                    })
+                    .collect();
+                Ok(json!({
+                    "total": total,
+                    "length": thread.trace.len(),
+                    "decision": thread.trace.current_decision(),
+                    "start": start,
+                    "rows": window,
+                }))
+            }
+            "soar/traceLocate" => {
+                let (id, _) = self.agent_arg(req)?;
+                let spec = view_arg(args)?;
+                let index = args
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .ok_or("traceLocate needs an index")?;
+                let mut state = self.shared.state.lock().unwrap();
+                let thread = state.thread(id).ok_or("no such thread")?;
+                let rows = thread.view(&spec);
+                let row = rows.binary_search_by_key(&index, |r| r.index).ok();
+                Ok(json!({ "row": row }))
+            }
+            "soar/traceSearch" => {
+                #[derive(Deserialize, Default)]
+                #[serde(rename_all = "camelCase", default)]
+                struct SearchArgs {
+                    query: String,
+                    by: SearchBy,
+                    from: Option<u64>,
+                    backwards: bool,
+                    view: ViewSpec,
+                }
+                let (id, _) = self.agent_arg(req)?;
+                let a: SearchArgs =
+                    serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+                let mut state = self.shared.state.lock().unwrap();
+                let thread = state.thread(id).ok_or("no such thread")?;
+                let result =
+                    thread
+                        .trace
+                        .search(&a.query, a.by, &a.view.kinds, a.from, a.backwards);
+                // Headers folded over the hit, which the client unfolds by
+                // toggling them, and the hit's row in the view once they are.
+                let unfold = thread
+                    .trace
+                    .folded_ancestors(&result.ancestors, &a.view.fold);
+                let mut spec = a.view.clone();
+                for i in &unfold {
+                    match spec.fold.toggled.iter().position(|t| t == i) {
+                        Some(p) => {
+                            spec.fold.toggled.remove(p);
+                        }
+                        None => spec.fold.toggled.push(*i),
+                    }
+                }
+                let row = result.index.and_then(|index| {
+                    thread
+                        .view(&spec)
+                        .binary_search_by_key(&index, |r| r.index)
+                        .ok()
+                });
+                let mut body = serde_json::to_value(result).map_err(|e| e.to_string())?;
+                body["unfold"] = json!(unfold);
+                body["row"] = json!(row);
+                Ok(body)
+            }
+            "soar/traceExport" => {
+                let (id, agent) = self.agent_arg(req)?;
+                let spec = view_arg(args)?;
+                let text = {
+                    let mut state = self.shared.state.lock().unwrap();
+                    let thread = state.thread(id).ok_or("no such thread")?;
+                    let rows = thread.view(&spec);
+                    thread.trace.export(&rows)
+                };
+                let lines = text.lines().count();
+                match args.get("path").and_then(Value::as_str) {
+                    Some(path) => {
+                        std::fs::write(path, &text).map_err(|e| format!("{path}: {e}"))?;
+                        Ok(json!({ "path": path, "lines": lines }))
+                    }
+                    None if args.get("returnText").and_then(Value::as_bool) == Some(true) => {
+                        Ok(json!({ "text": text, "lines": lines }))
+                    }
+                    None => {
+                        let path = default_export_path(&agent);
+                        std::fs::write(&path, &text).map_err(|e| format!("{path}: {e}"))?;
+                        Ok(json!({ "path": path, "lines": lines }))
+                    }
+                }
+            }
+            "soar/traceClear" => {
+                let (id, _) = self.agent_arg(req)?;
+                let mut state = self.shared.state.lock().unwrap();
+                let thread = state.thread(id).ok_or("no such thread")?;
+                thread.trace = TraceStore::new();
+                thread.view_cache = None;
+                thread.dirty = true;
+                Ok(Value::Null)
+            }
+            "soar/createAgent" => {
+                let name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.trim().is_empty())
+                    .ok_or("createAgent needs a name")?;
+                self.adapter()?
+                    .create_agent(name)
+                    .map_err(|e| e.to_string())?;
+                let id = self.shared.state.lock().unwrap().thread_by_name(name).id;
+                Ok(json!({ "threadId": id }))
+            }
+            "soar/openFile" => {
+                let path = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or("openFile needs a path")?;
+                open_with_system(path)?;
+                Ok(Value::Null)
+            }
+            "disconnect" | "terminate" => {
+                self.shared.disconnected.store(true, Ordering::SeqCst);
+                let (adapter, launched) = {
+                    let mut state = self.shared.state.lock().unwrap();
+                    (state.adapter.take(), state.launched.take())
+                };
+                if let Some(adapter) = adapter {
+                    adapter.disconnect();
+                }
+                // Stops a kernel the debugger launched.
+                drop(launched);
                 Ok(Value::Null)
             }
             other => Err(format!("unsupported request: {other}")),
         }
     }
 
-    /// The agent named by the request's `threadId`, or the first agent.
-    fn agent_arg(&self, req: &Request) -> Result<String, String> {
-        match req.arguments.get("threadId").and_then(Value::as_i64) {
-            Some(id) => self.agent_for_thread(id),
-            None => self.first_agent(),
+    /// Attaches to `adapter`: listens to it and makes a thread per agent.
+    fn install(
+        &self,
+        adapter: Arc<dyn KernelAdapter>,
+        launched: Option<LaunchedKernel>,
+    ) -> Result<Value, AdapterError> {
+        let weak = Arc::downgrade(&self.shared);
+        adapter.set_listener(Arc::new(move |event| {
+            if let Some(shared) = weak.upgrade() {
+                Shared::on_kernel_event(&shared, event);
+            }
+        }));
+        let agents = adapter.agents()?;
+        let info = adapter.kernel_info();
+        let old = {
+            let mut state = self.shared.state.lock().unwrap();
+            let old = state.adapter.replace(adapter);
+            state.launched = launched;
+            state.commands = None;
+            state.threads.clear();
+            for agent in &agents {
+                state.thread_by_name(agent);
+            }
+            old
+        };
+        if let Some(old) = old {
+            old.disconnect();
         }
+        let state = self.shared.state.lock().unwrap();
+        let threads: Vec<Value> = state
+            .threads
+            .iter()
+            .map(|t| json!({ "id": t.id, "name": t.name }))
+            .collect();
+        Ok(json!({ "soar": { "kernel": info.name, "threads": threads } }))
     }
 
-    fn first_agent(&self) -> Result<String, String> {
-        self.adapter
-            .agents()
-            .map_err(err)?
+    /// Runs a command; with `record`, adds it and its output to the trace.
+    fn run_command(
+        &self,
+        agent: &str,
+        command: &str,
+        record: bool,
+    ) -> Result<CommandOutput, AdapterError> {
+        let adapter = self
+            .adapter()
+            .map_err(|e| AdapterError::Disconnected(e.to_string()))?;
+        let command_index = if record {
+            let mut state = self.shared.state.lock().unwrap();
+            let thread = state.thread_by_name(agent);
+            thread.dirty = true;
+            Some(
+                thread
+                    .trace
+                    .push(TraceItem::new(TraceKind::Command, command)),
+            )
+        } else {
+            None
+        };
+        let result = adapter.execute(agent, command);
+        if record {
+            let item = match &result {
+                Ok(out) => {
+                    let text = out
+                        .text
+                        .trim_end_matches(['\n', '\r'])
+                        .trim_start_matches('\n');
+                    (!text.is_empty()).then(|| {
+                        let kind = if out.is_error {
+                            TraceKind::Error
+                        } else {
+                            TraceKind::Output
+                        };
+                        TraceItem::new(kind, text)
+                    })
+                }
+                Err(e) => Some(TraceItem::new(TraceKind::Error, e.to_string())),
+            };
+            if let Some(item) = item {
+                let mut state = self.shared.state.lock().unwrap();
+                let thread = state.thread_by_name(agent);
+                // Output right after its command stays under it; output that
+                // follows trace (the summary of a run) stands on its own.
+                if command_index.is_some_and(|i| i + 1 == thread.trace.len()) {
+                    thread.trace.push(item);
+                } else {
+                    thread.trace.push_top(item);
+                }
+                thread.dirty = true;
+            }
+        }
+        result
+    }
+
+    /// Answers at once and runs the kernel on another thread.
+    fn start_run(&self, req: &Request, run: RunRequest, reason: &'static str) -> Outcome {
+        let (_, agent) = self.agent_arg(req)?;
+        self.adapter()?;
+        self.shared.state.lock().unwrap().stop_reason = reason;
+        let session = self.clone();
+        std::thread::Builder::new()
+            .name("run".into())
+            .spawn(move || {
+                if let Err(e) = session.run_command(&agent, &run.command_line(), true) {
+                    session.shared.send_event(
+                        "output",
+                        json!({ "category": "stderr", "output": format!("{e}\n") }),
+                    );
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Value::Null)
+    }
+
+    fn completions(&self, req: &Request) -> Outcome {
+        let args = &req.arguments;
+        let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+        // DAP columns start at 1 by default and count UTF-16 code units; the
+        // prompt is ASCII in practice, so count characters.
+        let column = args
+            .get("column")
+            .and_then(Value::as_u64)
+            .map_or(text.chars().count(), |c| c.saturating_sub(1) as usize);
+        let before: String = text.chars().take(column).collect();
+        let word_start = before
+            .rfind(|c: char| c.is_whitespace() || c == '(' || c == '{')
+            .map_or(0, |i| i + 1);
+        let word = &before[word_start..];
+        let first = before.split_whitespace().next().unwrap_or("");
+        let is_first_word = !before[..word_start].chars().any(|c| !c.is_whitespace());
+
+        let mut targets: Vec<(String, &str)> = Vec::new();
+        if is_first_word {
+            for c in self.command_names() {
+                if c.starts_with(word) {
+                    targets.push((c, "keyword"));
+                }
+            }
+        } else if !word.starts_with('-') {
+            if RULE_COMMANDS.contains(&first)
+                && let Ok((_, agent)) = self.agent_arg(req)
+                && let Ok(adapter) = self.adapter()
+                && let Ok(out) = adapter.execute(&agent, "print --all --name")
+            {
+                for rule in out.text.split_whitespace() {
+                    if rule.starts_with(word) {
+                        targets.push((rule.to_owned(), "function"));
+                    }
+                }
+            }
+            if word.is_empty() || word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                let (id, _) = self.agent_arg(req)?;
+                let mut state = self.shared.state.lock().unwrap();
+                if let Some(thread) = state.thread(id) {
+                    for ident in thread.trace.recent_identifiers(5_000) {
+                        if ident.starts_with(word) && is_identifier(&ident) {
+                            targets.push((ident, "variable"));
+                        }
+                    }
+                }
+            }
+        }
+        targets.sort_by(|a, b| a.0.cmp(&b.0));
+        targets.dedup_by(|a, b| a.0 == b.0);
+        targets.truncate(500);
+        let start = before[..word_start].chars().count();
+        let length = word.chars().count();
+        let targets: Vec<Value> = targets
             .into_iter()
-            .next()
-            .ok_or_else(|| "the kernel has no agents".to_owned())
+            .map(|(label, kind)| {
+                json!({ "label": label, "type": kind, "start": start, "length": length })
+            })
+            .collect();
+        Ok(json!({ "targets": targets }))
     }
 
-    fn agent_for_thread(&self, id: i64) -> Result<String, String> {
-        let agents = self.adapter.agents().map_err(err)?;
-        usize::try_from(id - 1)
-            .ok()
-            .and_then(|i| agents.get(i).cloned())
-            .ok_or_else(|| format!("no thread {id}"))
+    /// Command names and aliases, read from the kernel once per attach.
+    fn command_names(&self) -> Vec<String> {
+        if let Some(c) = &self.shared.state.lock().unwrap().commands {
+            return c.clone();
+        }
+        let mut names: Vec<String> = DEFAULT_COMMANDS.iter().map(|s| (*s).to_owned()).collect();
+        let agent = {
+            let state = self.shared.state.lock().unwrap();
+            state.threads.first().map(|t| t.name.clone())
+        };
+        if let (Ok(adapter), Some(agent)) = (self.adapter(), agent) {
+            if let Ok(out) = adapter.execute(&agent, "help") {
+                names.extend(parse_help(&out.text));
+            }
+            if let Ok(out) = adapter.execute(&agent, "alias") {
+                names.extend(parse_aliases(&out.text));
+            }
+            names.sort();
+            names.dedup();
+            self.shared.state.lock().unwrap().commands = Some(names.clone());
+        }
+        names
     }
+}
 
-    fn take_seq(&mut self) -> i64 {
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        seq
+impl Shared {
+    fn take_seq(&self) -> i64 {
+        self.seq.fetch_add(1, Ordering::SeqCst)
     }
 
     fn response(
-        &mut self,
+        &self,
         req: &Request,
         success: bool,
         message: Option<String>,
@@ -166,43 +805,304 @@ impl Session {
         })
     }
 
-    fn event(&mut self, event: &str, body: Value) -> Message {
+    fn event(&self, event: &str, body: Value) -> Message {
         Message::Event(Event {
             seq: self.take_seq(),
             event: event.to_owned(),
             body,
         })
     }
+
+    fn send_event(&self, event: &str, body: Value) {
+        (self.sink)(self.event(event, body));
+    }
+
+    fn push_trace(&self, agent: &str, items: Vec<TraceItem>) {
+        let mut state = self.state.lock().unwrap();
+        let thread = state.thread_by_name(agent);
+        for item in items {
+            thread.trace.push(item);
+        }
+        thread.dirty = true;
+    }
+
+    fn flush_trace_events(&self) {
+        let changed: Vec<(i64, u64)> = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .threads
+                .iter_mut()
+                .filter(|t| t.dirty)
+                .map(|t| {
+                    t.dirty = false;
+                    (t.id, t.trace.len())
+                })
+                .collect()
+        };
+        for (id, length) in changed {
+            self.send_event(
+                "soar/traceChanged",
+                json!({ "threadId": id, "length": length }),
+            );
+        }
+    }
+
+    fn on_kernel_event(shared: &Arc<Shared>, event: KernelEvent) {
+        match event {
+            KernelEvent::Trace { agent, items } => shared.push_trace(&agent, items),
+            KernelEvent::RunStarted => {
+                let first = {
+                    let mut state = shared.state.lock().unwrap();
+                    state.running = true;
+                    state.threads.first().map_or(1, |t| t.id)
+                };
+                shared.send_event(
+                    "continued",
+                    json!({ "threadId": first, "allThreadsContinued": true }),
+                );
+            }
+            KernelEvent::RunStopped => {
+                // Asking for decision counts waits on the kernel, which the
+                // adapter's thread must not do.
+                let shared = shared.clone();
+                std::thread::spawn(move || shared.report_stop());
+            }
+            KernelEvent::AgentCreated(name) => {
+                let id = shared.state.lock().unwrap().thread_by_name(&name).id;
+                shared.send_event("thread", json!({ "reason": "started", "threadId": id }));
+            }
+            KernelEvent::AgentDestroyed(name) => {
+                let id = {
+                    let mut state = shared.state.lock().unwrap();
+                    let id = state.threads.iter().find(|t| t.name == name).map(|t| t.id);
+                    state.threads.retain(|t| t.name != name);
+                    id
+                };
+                if let Some(id) = id {
+                    shared.send_event("thread", json!({ "reason": "exited", "threadId": id }));
+                }
+            }
+            KernelEvent::Disconnected(reason) => {
+                let (adapter, launched) = {
+                    let mut state = shared.state.lock().unwrap();
+                    state.running = false;
+                    (state.adapter.take(), state.launched.take())
+                };
+                drop(launched);
+                if adapter.is_some() {
+                    shared.send_event(
+                        "output",
+                        json!({ "category": "console", "output": format!("Kernel disconnected: {reason}\n") }),
+                    );
+                    shared.send_event("terminated", Value::Null);
+                }
+                drop(adapter);
+            }
+        }
+    }
+
+    /// Sends `stopped` with each agent's decision count.
+    fn report_stop(&self) {
+        let (adapter, agents, reason) = {
+            let mut state = self.state.lock().unwrap();
+            state.running = false;
+            let reason = std::mem::replace(&mut state.stop_reason, "pause");
+            let agents: Vec<(i64, String, u64)> = state
+                .threads
+                .iter()
+                .map(|t| (t.id, t.name.clone(), t.trace.current_decision()))
+                .collect();
+            (
+                state.adapter.clone(),
+                agents,
+                if reason.is_empty() { "pause" } else { reason },
+            )
+        };
+        let mut decisions = serde_json::Map::new();
+        for (id, name, from_trace) in &agents {
+            let n = adapter
+                .as_ref()
+                .and_then(|a| a.decision_count(name).ok())
+                .unwrap_or(*from_trace);
+            decisions.insert(id.to_string(), json!(n));
+        }
+        self.flush_trace_events();
+        let first = agents.first().map_or(1, |a| a.0);
+        self.send_event(
+            "stopped",
+            json!({
+                "reason": reason,
+                "threadId": first,
+                "allThreadsStopped": true,
+                "soar": { "decisions": decisions },
+            }),
+        );
+    }
 }
 
-fn stopped_body(reason: &str, decision: u64) -> Value {
-    json!({
-        "reason": reason,
-        "threadId": 1,
-        "allThreadsStopped": true,
-        "soar": { "decision": decision },
-    })
+fn notify_loop(shared: &Weak<Shared>) {
+    loop {
+        std::thread::sleep(TRACE_NOTIFY_INTERVAL);
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        shared.flush_trace_events();
+    }
 }
 
-fn err(e: AdapterError) -> String {
-    e.to_string()
+fn row_json(record: &TraceRecord, row: &ViewRow) -> Value {
+    let mut v = serde_json::to_value(record).unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut v {
+        map.insert("level".into(), json!(row.level));
+        if row.hidden > 0 {
+            map.insert("hidden".into(), json!(row.hidden));
+        }
+        if record.kind.is_header() && record.end(u64::MAX) != record.index + 1 {
+            map.insert("foldable".into(), json!(true));
+        }
+    }
+    v
+}
+
+fn view_arg(args: &Value) -> Result<ViewSpec, String> {
+    match args.get("view") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("bad view: {e}")),
+        None => Ok(ViewSpec::default()),
+    }
+}
+
+fn port_arg(args: &Value) -> Result<Option<u16>, String> {
+    match args.get("port") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .map(Some)
+            .ok_or_else(|| format!("bad port: {v}")),
+    }
+}
+
+/// Quotes a file name for a Soar command if it has spaces.
+fn quote(path: &str) -> String {
+    if path.contains(char::is_whitespace) {
+        format!("{{{path}}}")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Command names from the output of `help`: the one-word lines.
+fn parse_help(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Alias names from the output of `alias`: lines of the form `name = expansion`.
+fn parse_aliases(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let (name, _) = l.split_once(" = ")?;
+            let name = name.trim();
+            (!name.is_empty() && !name.contains(char::is_whitespace)).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+fn default_export_path(agent: &str) -> String {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_owned());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let name = format!("soar-trace-{agent}-{stamp}.txt");
+    std::path::Path::new(&home)
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn open_with_system(path: &str) -> Result<(), String> {
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    cmd.arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not open {path}: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::FakeKernel;
+    use std::time::Instant;
 
-    fn request(seq: i64, command: &str, arguments: Value) -> Message {
-        Message::Request(Request {
-            seq,
-            command: command.to_owned(),
-            arguments,
-        })
+    struct Harness {
+        session: Session,
+        events: Arc<Mutex<Vec<Message>>>,
+        seq: i64,
     }
 
-    fn session() -> Session {
-        Session::new(Box::new(FakeKernel::new()))
+    impl Harness {
+        fn new() -> Self {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink_events = events.clone();
+            let session = Session::with_adapter(
+                Arc::new(FakeKernel::new()),
+                Arc::new(move |m| sink_events.lock().unwrap().push(m)),
+            )
+            .unwrap();
+            Self {
+                session,
+                events,
+                seq: 0,
+            }
+        }
+
+        fn request(&mut self, command: &str, arguments: Value) -> Vec<Message> {
+            self.seq += 1;
+            self.session.handle(Message::Request(Request {
+                seq: self.seq,
+                command: command.to_owned(),
+                arguments,
+            }))
+        }
+
+        fn ok(&mut self, command: &str, arguments: Value) -> Value {
+            let out = self.request(command, arguments);
+            let r = response(&out[0]);
+            assert!(r.success, "{command} failed: {:?}", r.message);
+            r.body.clone()
+        }
+
+        /// Waits for an event from the sink.
+        fn wait_event(&self, name: &str) -> Value {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                {
+                    let mut events = self.events.lock().unwrap();
+                    if let Some(i) = events
+                        .iter()
+                        .position(|m| matches!(m, Message::Event(e) if e.event == name))
+                    {
+                        if let Message::Event(e) = events.remove(i) {
+                            return e.body;
+                        }
+                    }
+                }
+                assert!(Instant::now() < deadline, "no {name} event");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     fn response(msg: &Message) -> &Response {
@@ -214,50 +1114,212 @@ mod tests {
 
     #[test]
     fn initialize_reports_versions_and_sends_initialized() {
-        let mut s = session();
-        let out = s.handle(request(1, "initialize", json!({"adapterID": "soar"})));
+        let mut h = Harness::new();
+        let out = h.request("initialize", json!({"adapterID": "soar"}));
         let r = response(&out[0]);
         assert!(r.success);
-        assert_eq!(r.request_seq, 1);
         assert_eq!(r.body["soar"]["coreVersion"], VERSION);
+        assert_eq!(r.body["soar"]["kernel"], "Fake kernel");
+        assert_eq!(r.body["supportsCompletionsRequest"], true);
         assert!(matches!(&out[1], Message::Event(e) if e.event == "initialized"));
     }
 
     #[test]
-    fn evaluate_runs_a_command() {
-        let mut s = session();
-        let out = s.handle(request(2, "evaluate", json!({"expression": "print s1"})));
-        assert_eq!(response(&out[0]).body["result"], "fake: print s1");
+    fn requests_fail_cleanly_without_a_kernel() {
+        let session = Session::new(Arc::new(|_| {}));
+        let out = session.handle(Message::Request(Request {
+            seq: 1,
+            command: "evaluate".into(),
+            arguments: json!({"expression": "print s1"}),
+        }));
+        assert!(!response(&out[0]).success);
+    }
+
+    #[test]
+    fn attach_to_the_fake_kernel() {
+        let session = Session::new(Arc::new(|_| {}));
+        let out = session.handle(Message::Request(Request {
+            seq: 1,
+            command: "attach".into(),
+            arguments: json!({"kernel": "fake"}),
+        }));
+        let r = response(&out[0]);
+        assert!(r.success);
+        assert_eq!(r.body["soar"]["threads"][0]["name"], "soar1");
+    }
+
+    #[test]
+    fn evaluate_runs_a_command_and_records_it() {
+        let mut h = Harness::new();
+        let body = h.ok("evaluate", json!({"expression": "print s1"}));
+        assert_eq!(body["result"], "fake: print s1");
+        let trace = h.ok("soar/trace", json!({"threadId": 1}));
+        assert_eq!(trace["total"], 2);
+        assert_eq!(trace["rows"][0]["kind"], "command");
+        assert_eq!(trace["rows"][1]["kind"], "output");
+        assert_eq!(trace["rows"][1]["level"], 1);
+
+        // Hover evaluations are not recorded.
+        h.ok(
+            "evaluate",
+            json!({"expression": "print s1", "context": "hover"}),
+        );
+        assert_eq!(h.ok("soar/trace", json!({}))["total"], 2);
+    }
+
+    #[test]
+    fn command_errors_are_marked() {
+        let mut h = Harness::new();
+        let body = h.ok("evaluate", json!({"expression": "source missing.soar"}));
+        assert_eq!(body["soar"]["isError"], true);
+        let trace = h.ok("soar/trace", json!({}));
+        assert_eq!(trace["rows"][1]["kind"], "error");
+        assert_eq!(trace["rows"][1]["parent"], 0);
     }
 
     #[test]
     fn next_steps_one_decision_and_stops() {
-        let mut s = session();
-        let out = s.handle(request(3, "next", json!({"threadId": 1})));
-        assert!(response(&out[0]).success);
-        match &out[1] {
-            Message::Event(e) => {
-                assert_eq!(e.event, "stopped");
-                assert_eq!(e.body["soar"]["decision"], 1);
-            }
-            other => panic!("expected stopped, got {other:?}"),
-        }
+        let mut h = Harness::new();
+        h.ok("next", json!({"threadId": 1}));
+        h.wait_event("continued");
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["reason"], "step");
+        assert_eq!(stopped["soar"]["decisions"]["1"], 1);
+        let trace = h.ok("soar/trace", json!({"threadId": 1}));
+        let kinds: Vec<&str> = trace["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, vec!["command", "decision", "output"]);
+        assert_eq!(trace["rows"][1]["text"], "O: O1 (wait)");
+    }
+
+    #[test]
+    fn run_n_and_trace_events() {
+        let mut h = Harness::new();
+        h.ok("evaluate", json!({"expression": "watch 3"}));
+        h.ok("soar/run", json!({"unit": "decision", "count": 3}));
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["soar"]["decisions"]["1"], 3);
+        let changed = h.wait_event("soar/traceChanged");
+        assert_eq!(changed["threadId"], 1);
+
+        // Folding decisions leaves the command and the three decisions;
+        // filtering to decisions leaves just the three.
+        let view = json!({"fold": {"decisions": true}});
+        let t = h.ok("soar/trace", json!({"view": view}));
+        // watch 3 and its output, the run command, the first propose phase
+        // and its firing, three decisions, the run's summary.
+        assert_eq!(t["total"], 9);
+        let view = json!({"kinds": ["decision"]});
+        let t = h.ok("soar/trace", json!({"view": view, "start": 0, "count": 10}));
+        assert_eq!(t["total"], 3);
+        assert_eq!(t["rows"][2]["decision"], 3);
+
+        let found = h.ok(
+            "soar/traceSearch",
+            json!({"query": "fake*propose", "by": "rule"}),
+        );
+        assert_eq!(found["total"], 3);
+        assert!(found["row"].is_u64());
+
+        // A hit inside a folded decision says which header to unfold.
+        let found = h.ok(
+            "soar/traceSearch",
+            json!({"query": "fake*propose", "by": "rule", "from": found["index"], "view": {"fold": {"decisions": true}}}),
+        );
+        assert_eq!(found["ordinal"], 2);
+        assert_eq!(found["unfold"].as_array().unwrap().len(), 1);
+        assert!(found["row"].is_u64());
+        let index = found["index"].as_u64().unwrap();
+        let located = h.ok("soar/traceLocate", json!({"index": index}));
+        assert!(located["row"].is_u64());
+    }
+
+    #[test]
+    fn pause_stops_a_run() {
+        let mut h = Harness::new();
+        h.ok("continue", json!({"threadId": 1}));
+        h.wait_event("continued");
+        std::thread::sleep(Duration::from_millis(30));
+        h.ok("pause", json!({"threadId": 1}));
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["reason"], "pause");
+        let n = stopped["soar"]["decisions"]["1"].as_u64().unwrap();
+        assert!(n > 0 && n < FakeKernel::FOREVER_LIMIT);
+    }
+
+    #[test]
+    fn several_agents_are_threads() {
+        let mut h = Harness::new();
+        let body = h.ok("soar/createAgent", json!({"name": "soar2"}));
+        assert_eq!(body["threadId"], 2);
+        let threads = h.ok("threads", Value::Null);
+        assert_eq!(threads["threads"][1]["name"], "soar2");
+        h.ok("evaluate", json!({"expression": "print s1", "threadId": 2}));
+        assert_eq!(h.ok("soar/trace", json!({"threadId": 2}))["total"], 2);
+        assert_eq!(h.ok("soar/trace", json!({"threadId": 1}))["total"], 0);
+    }
+
+    #[test]
+    fn completes_commands_rules_and_identifiers() {
+        let mut h = Harness::new();
+        let labels = |v: &Value| -> Vec<String> {
+            v["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["label"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let body = h.ok("completions", json!({"text": "ma", "column": 3}));
+        assert!(labels(&body).contains(&"matches".to_owned()));
+        let body = h.ok(
+            "completions",
+            json!({"text": "matches fake*p", "column": 15}),
+        );
+        assert_eq!(labels(&body), vec!["fake*propose*wait"]);
+        assert_eq!(body["targets"][0]["start"], 8);
+
+        h.ok("next", json!({}));
+        h.wait_event("stopped");
+        let body = h.ok("completions", json!({"text": "print O", "column": 8}));
+        assert_eq!(labels(&body), vec!["O1"]);
+    }
+
+    #[test]
+    fn exports_text() {
+        let mut h = Harness::new();
+        h.ok("evaluate", json!({"expression": "print s1"}));
+        let body = h.ok("soar/traceExport", json!({"returnText": true}));
+        assert_eq!(body["text"], "> print s1\n  fake: print s1\n");
+    }
+
+    #[test]
+    fn disconnect_detaches() {
+        let mut h = Harness::new();
+        h.ok("disconnect", json!({}));
+        assert!(h.session.is_disconnected());
+        let out = h.request("evaluate", json!({"expression": "print s1"}));
+        assert!(!response(&out[0]).success);
     }
 
     #[test]
     fn unknown_request_fails_cleanly() {
-        let mut s = session();
-        let out = s.handle(request(4, "launchRockets", Value::Null));
+        let mut h = Harness::new();
+        let out = h.request("launchRockets", Value::Null);
         let r = response(&out[0]);
         assert!(!r.success);
         assert!(r.message.as_deref().unwrap().contains("launchRockets"));
     }
 
     #[test]
-    fn sequence_numbers_increase() {
-        let mut s = session();
-        let a = s.handle(request(1, "threads", Value::Null));
-        let b = s.handle(request(2, "threads", Value::Null));
-        assert!(response(&b[0]).seq > response(&a[0]).seq);
+    fn parses_help_and_alias_output() {
+        let help = "Soar 9.6.50 Command List:\n\nalias\ncd\nfile-system\n\nTo read an in-depth description of the command:   help <command>\n";
+        assert_eq!(parse_help(help), vec!["alias", "cd", "file-system"]);
+        let alias = "=====\n   Soar Aliases   \n=====\n?          = help\nstop-soar  = soar stop\n";
+        assert_eq!(parse_aliases(alias), vec!["?", "stop-soar"]);
     }
 }
