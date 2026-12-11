@@ -1,67 +1,237 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "./App";
-import type { Message, Request, Transport } from "./protocol";
+import type { DapEvent, Message, Request, TraceRow, Transport, ViewSpec } from "./protocol";
 
 afterEach(cleanup);
+beforeEach(() => localStorage.clear());
 
-// A transport that answers like the core's fake kernel.
-function fakeCore(): Transport {
+interface FakeCore extends Transport {
+  requests: Request[];
+  emit(event: string, body?: Record<string, unknown>): void;
+}
+
+// A transport that answers like the core attached to its fake kernel, with
+// a simple trace: commands own their output; folding toggles hide children.
+function fakeCore(): FakeCore {
   let seq = 1;
   let decisions = 0;
-  return async (req: Request): Promise<Message[]> => {
-    const ok = (body?: Record<string, unknown>): Message => ({
-      type: "response",
-      seq: seq++,
-      request_seq: req.seq,
-      success: true,
-      command: req.command,
-      body,
-    });
-    switch (req.command) {
-      case "initialize":
-        return [ok({ soar: { coreVersion: "0.1.0", kernel: "Fake kernel" } })];
-      case "evaluate": {
-        const { expression } = req.arguments as { expression: string };
-        return [ok({ result: `fake: ${expression}` })];
-      }
-      case "next":
-        decisions += 1;
-        return [
-          ok(),
-          { type: "event", seq: seq++, event: "stopped", body: { soar: { decision: decisions } } },
-        ];
-      default:
-        return [ok()];
-    }
+  let listener: ((e: DapEvent) => void) | undefined;
+  const records: TraceRow[] = [];
+  const push = (kind: TraceRow["kind"], text: string, parent?: number) => {
+    const index = records.length;
+    records.push({ index, kind, text, decision: decisions, depth: 1, level: parent === undefined ? 0 : 1, parent });
+    return index;
   };
+  const event = (name: string, body?: Record<string, unknown>): DapEvent => ({
+    type: "event",
+    seq: seq++,
+    event: name,
+    body,
+  });
+  const core: FakeCore = {
+    requests: [],
+    emit(name, body) {
+      listener?.(event(name, body));
+    },
+    listen(onEvent) {
+      listener = onEvent;
+      return () => {
+        listener = undefined;
+      };
+    },
+    async send(req: Request): Promise<Message[]> {
+      core.requests.push(req);
+      const args = (req.arguments ?? {}) as Record<string, unknown>;
+      const ok = (body?: Record<string, unknown>): Message => ({
+        type: "response",
+        seq: seq++,
+        request_seq: req.seq,
+        success: true,
+        command: req.command,
+        body,
+      });
+      switch (req.command) {
+        case "initialize":
+          return [ok({ soar: { coreVersion: "0.1.0", kernel: null } })];
+        case "attach":
+          return [ok({ soar: { kernel: "Fake kernel", threads: [{ id: 1, name: "soar1" }] } })];
+        case "threads":
+          return [ok({ threads: [{ id: 1, name: "soar1" }] })];
+        case "evaluate": {
+          const expression = args.expression as string;
+          if (args.context === "repl") {
+            const c = push("command", expression);
+            push("output", `fake: ${expression}`, c);
+          }
+          return [ok({ result: `fake: ${expression}`, soar: { isError: false } })];
+        }
+        case "next": {
+          decisions += 1;
+          push("decision", `O: O${decisions} (wait)`);
+          setTimeout(() => {
+            core.emit("continued", { threadId: 1 });
+            core.emit("soar/traceChanged", { threadId: 1, length: records.length });
+            core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions } } });
+          }, 0);
+          return [ok()];
+        }
+        case "soar/trace": {
+          const view = (args.view ?? { kinds: [], fold: { toggled: [] } }) as ViewSpec;
+          const folded = new Set(view.fold.toggled);
+          const rows = records
+            .filter((r) => r.parent === undefined || !folded.has(r.parent))
+            .map((r) => {
+              const children = records.filter((c) => c.parent === r.index).length;
+              return {
+                ...r,
+                foldable: children > 0 || undefined,
+                hidden: folded.has(r.index) ? children : undefined,
+              };
+            });
+          const count = (args.count as number | undefined) ?? 200;
+          const start = (args.start as number | undefined) ?? Math.max(0, rows.length - count);
+          return [
+            ok({
+              total: rows.length,
+              length: records.length,
+              decision: decisions,
+              start,
+              rows: rows.slice(start, start + count),
+            }),
+          ];
+        }
+        case "soar/traceSearch": {
+          const query = args.query as string;
+          const hits = records.filter((r) => r.text.includes(query));
+          const index = hits[0]?.index ?? null;
+          return [ok({ index, ordinal: hits.length ? 1 : 0, total: hits.length, unfold: [], row: index })];
+        }
+        case "completions": {
+          const text = (args.text as string).slice(0, (args.column as number) - 1);
+          const commands = ["matches", "print", "run"].filter((c) => c.startsWith(text));
+          return [ok({ targets: commands.map((label) => ({ label, start: 0, length: text.length })) })];
+        }
+        default:
+          return [ok()];
+      }
+    },
+  };
+  return core;
+}
+
+async function attached() {
+  const core = fakeCore();
+  render(<App transport={core} />);
+  fireEvent.click(await screen.findByText("Use the demo kernel"));
+  await screen.findByText(/Fake kernel/);
+  return core;
+}
+
+function prompt() {
+  return screen.getByLabelText("soar1>") as HTMLTextAreaElement;
+}
+
+function type(text: string) {
+  fireEvent.change(prompt(), { target: { value: text, selectionStart: text.length } });
+}
+
+function evaluated(core: FakeCore) {
+  return core.requests
+    .filter((r) => r.command === "evaluate")
+    .map((r) => (r.arguments as { expression: string }).expression);
 }
 
 describe("App", () => {
-  it("shows the kernel and core version after initialize", async () => {
-    render(<App transport={fakeCore()} />);
-    expect(await screen.findByText("Fake kernel · core 0.1.0")).toBeTruthy();
-  });
-
-  it("sends a typed command and shows its output in the trace", async () => {
-    render(<App transport={fakeCore()} />);
-    const input = screen.getByLabelText("soar1>");
-    fireEvent.change(input, { target: { value: "print s1" } });
-    fireEvent.submit(input.closest("form")!);
-    expect(await screen.findByText("fake: print s1")).toBeTruthy();
-  });
-
-  it("steps a decision and updates the counter", async () => {
-    render(<App transport={fakeCore()} />);
-    fireEvent.click(screen.getByText("Step decision"));
-    await waitFor(() => expect(screen.getByText("Decision 1")).toBeTruthy());
+  it("offers to connect, then shows the kernel", async () => {
+    await attached();
+    expect(screen.getByText(/Stopped · Fake kernel · core 0.1.0/)).toBeTruthy();
   });
 
   it("reports when there is no core", async () => {
-    const offline: Transport = async () => {
-      throw new Error("not connected");
+    const offline: Transport = {
+      send: async () => {
+        throw new Error("not connected");
+      },
+      listen: () => () => {},
     };
     render(<App transport={offline} />);
     expect(await screen.findByText(/Not connected/)).toBeTruthy();
+  });
+
+  it("sends a typed command and shows its output in the trace", async () => {
+    const core = await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    expect(await screen.findByText("fake: print s1")).toBeTruthy();
+    expect(evaluated(core)).toEqual(["print s1"]);
+  });
+
+  it("steps a decision and updates the counter", async () => {
+    await attached();
+    fireEvent.click(screen.getByText("Step decision"));
+    await waitFor(() => expect(screen.getByText("Decision 1")).toBeTruthy());
+    expect(await screen.findByText("O1")).toBeTruthy();
+  });
+
+  it("keeps an unfinished sp open for more lines", async () => {
+    const core = await attached();
+    type("sp {test (state <s> ^superstate nil)");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    expect(evaluated(core)).toEqual([]);
+    type("sp {test (state <s> ^superstate nil) --> (write hi)}");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await waitFor(() => expect(evaluated(core)).toHaveLength(1));
+  });
+
+  it("recalls history with the up arrow", async () => {
+    await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await screen.findByText("fake: print s1");
+    fireEvent.keyDown(prompt(), { key: "ArrowUp" });
+    expect(prompt().value).toBe("print s1");
+    expect(JSON.parse(localStorage.getItem("soar-debugger.history")!)).toEqual(["print s1"]);
+  });
+
+  it("completes a command with Tab", async () => {
+    await attached();
+    type("ma");
+    fireEvent.keyDown(prompt(), { key: "Tab" });
+    await waitFor(() => expect(prompt().value).toBe("matches "));
+  });
+
+  it("queues commands typed during a run until it stops", async () => {
+    const core = await attached();
+    act(() => core.emit("continued", { threadId: 1 }));
+    await screen.findByText(/Running/);
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    expect(await screen.findByText("1 queued")).toBeTruthy();
+    expect(evaluated(core)).toEqual([]);
+    act(() => core.emit("stopped", { reason: "pause", soar: { decisions: { "1": 5 } } }));
+    await waitFor(() => expect(evaluated(core)).toEqual(["print s1"]));
+    expect(screen.getByText("Decision 5")).toBeTruthy();
+  });
+
+  it("folds a command's output", async () => {
+    const core = await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await screen.findByText("fake: print s1");
+    fireEvent.click(screen.getByLabelText("Fold line"));
+    await waitFor(() => expect(screen.queryByText("fake: print s1")).toBeNull());
+    const last = core.requests.filter((r) => r.command === "soar/trace").at(-1);
+    expect((last?.arguments as { view: ViewSpec }).view.fold.toggled).toEqual([0]);
+  });
+
+  it("searches the trace", async () => {
+    await attached();
+    type("print s1");
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await screen.findByText("fake: print s1");
+    fireEvent.change(screen.getByLabelText("Search trace"), { target: { value: "fake" } });
+    fireEvent.submit(screen.getByLabelText("Search trace").closest("form")!);
+    expect(await screen.findByText("1 of 1")).toBeTruthy();
   });
 });

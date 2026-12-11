@@ -1,4 +1,5 @@
-//! Runs the server binary over stdio and checks a short DAP exchange.
+//! Runs the server binary over stdio and checks a short DAP exchange with
+//! the fake kernel.
 
 use std::io::{BufReader, Cursor};
 use std::process::{Command, Stdio};
@@ -7,12 +8,13 @@ use serde_json::json;
 use soar_debugger_core::protocol::{Message, Request, read_message, write_message};
 
 #[test]
-fn initialize_evaluate_disconnect() {
+fn initialize_attach_evaluate_disconnect() {
     let mut input = Vec::new();
     for (seq, command, arguments) in [
         (1, "initialize", json!({"adapterID": "soar"})),
-        (2, "evaluate", json!({"expression": "print s1"})),
-        (3, "disconnect", json!({})),
+        (2, "attach", json!({"kernel": "fake"})),
+        (3, "evaluate", json!({"expression": "print s1"})),
+        (4, "disconnect", json!({})),
     ] {
         let msg = Message::Request(Request {
             seq,
@@ -32,14 +34,14 @@ fn initialize_evaluate_disconnect() {
     assert!(out.status.success());
 
     let mut reader = BufReader::new(Cursor::new(out.stdout));
-    let mut replies = Vec::new();
+    let mut responses = std::collections::HashMap::new();
     while let Some(m) = read_message(&mut reader).unwrap() {
-        replies.push(m);
+        if let Message::Response(r) = m {
+            assert!(r.success, "{} failed: {:?}", r.command, r.message);
+            responses.insert(r.command.clone(), r);
+        }
     }
-    // initialize response, initialized event, evaluate response, disconnect response
-    assert_eq!(replies.len(), 4);
-    match &replies[2] {
-        Message::Response(r) => assert_eq!(r.body["result"], "fake: print s1"),
-        other => panic!("expected evaluate response, got {other:?}"),
-    }
+    assert_eq!(responses.len(), 4, "{responses:?}");
+    assert_eq!(responses["attach"].body["soar"]["kernel"], "Fake kernel");
+    assert_eq!(responses["evaluate"].body["result"], "fake: print s1");
 }

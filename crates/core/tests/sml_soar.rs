@@ -1,0 +1,221 @@
+//! Integration test against a real Soar kernel over SML.
+//!
+//! Set `SOAR_BIN` to the `soar` command-line program of a Soar 9.6 build
+//! (for example `out/soar` in a Soar checkout). Without it the test only
+//! prints that it was skipped. CI builds Soar and sets it.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use soar_debugger_core::protocol::{Message, Request};
+use soar_debugger_core::session::Session;
+
+struct Client {
+    session: Session,
+    events: Arc<Mutex<Vec<(String, Value)>>>,
+    seq: i64,
+}
+
+impl Client {
+    fn new() -> Self {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let session = Session::new(Arc::new(move |m| {
+            if let Message::Event(e) = m {
+                sink.lock().unwrap().push((e.event, e.body));
+            }
+        }));
+        Self {
+            session,
+            events,
+            seq: 0,
+        }
+    }
+
+    fn request(&mut self, command: &str, arguments: Value) -> Result<Value, String> {
+        self.seq += 1;
+        let out = self.session.handle(Message::Request(Request {
+            seq: self.seq,
+            command: command.into(),
+            arguments,
+        }));
+        match &out[0] {
+            Message::Response(r) if r.success => Ok(r.body.clone()),
+            Message::Response(r) => Err(r.message.clone().unwrap_or_default()),
+            other => panic!("expected a response, got {other:?}"),
+        }
+    }
+
+    fn ok(&mut self, command: &str, arguments: Value) -> Value {
+        self.request(command, arguments)
+            .unwrap_or_else(|e| panic!("{command} failed: {e}"))
+    }
+
+    fn wait_event(&self, name: &str, timeout: Duration) -> Value {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let mut events = self.events.lock().unwrap();
+                if let Some(i) = events.iter().position(|(n, _)| n == name) {
+                    return events.remove(i).1;
+                }
+            }
+            assert!(Instant::now() < deadline, "no {name} event");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn rows(&mut self, view: Value) -> Vec<Value> {
+        let t = self.ok(
+            "soar/trace",
+            json!({"view": view, "start": 0, "count": 5000}),
+        );
+        t["rows"].as_array().unwrap().clone()
+    }
+}
+
+#[test]
+fn soar_9_6_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/agents/water-jug-lookahead.soar"
+    );
+
+    let mut c = Client::new();
+    c.ok("initialize", json!({"adapterID": "soar"}));
+    let body = c.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+    let kernel = body["soar"]["kernel"].as_str().unwrap().to_owned();
+    assert!(kernel.starts_with("Soar 9."), "kernel {kernel}");
+    let threads = c.ok("threads", Value::Null);
+    let agent = threads["threads"][0]["name"].as_str().unwrap().to_owned();
+    assert_eq!(agent, "soar");
+
+    // Sourcing was recorded with its output.
+    let rows = c.rows(json!({}));
+    assert_eq!(rows[0]["kind"], "command");
+    assert!(rows[0]["text"].as_str().unwrap().starts_with("source "));
+
+    // Commands, with output and errors.
+    let out = c.ok("evaluate", json!({"expression": "print s1"}));
+    assert!(
+        out["result"].as_str().unwrap().contains("^superstate nil"),
+        "{out}"
+    );
+    let out = c.ok(
+        "evaluate",
+        json!({"expression": "sp {broken (state <s> -->)}"}),
+    );
+    assert_eq!(out["soar"]["isError"], true, "{out}");
+
+    // Step twelve decisions at watch 5: into the look-ahead search.
+    c.ok("evaluate", json!({"expression": "watch 5"}));
+    c.ok("soar/run", json!({"unit": "decision", "count": 12}));
+    c.wait_event("continued", Duration::from_secs(10));
+    let stopped = c.wait_event("stopped", Duration::from_secs(30));
+    assert_eq!(stopped["soar"]["decisions"]["1"], 12, "{stopped}");
+
+    let decisions = c.rows(json!({"kinds": ["decision", "state"]}));
+    let texts: Vec<&str> = decisions
+        .iter()
+        .map(|r| r["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts[0], "O: O1 (initialize-water-jug-look-ahead)");
+    assert_eq!(texts[1], "==>S: S2 (operator tie)");
+    assert_eq!(texts.len(), 12, "{texts:?}");
+    assert_eq!(decisions[1]["depth"], 2);
+    assert_eq!(decisions[11]["decision"], 12);
+
+    // The full trace has firings, WME changes and preferences, nested.
+    let all = c.rows(json!({}));
+    for kind in ["phase", "firing", "wmeAdd", "preference", "output"] {
+        assert!(all.iter().any(|r| r["kind"] == kind), "no {kind} line");
+    }
+    let firing = all.iter().find(|r| r["kind"] == "firing").unwrap();
+    assert!(firing["rule"].is_string());
+
+    // Folding substates hides the search under S2.
+    let folded = c.rows(json!({"fold": {"substates": true}}));
+    let s2 = folded
+        .iter()
+        .find(|r| r["text"] == "==>S: S2 (operator tie)")
+        .unwrap();
+    assert!(s2["hidden"].as_u64().unwrap() > 100, "{s2}");
+    assert!(folded.len() < all.len() / 2);
+
+    // Search by operator name finds the evaluate-operator decisions.
+    let found = c.ok(
+        "soar/traceSearch",
+        json!({"query": "evaluate-operator", "by": "operator"}),
+    );
+    assert!(found["total"].as_u64().unwrap() >= 3, "{found}");
+    assert!(!found["ancestors"].as_array().unwrap().is_empty());
+
+    // Completion of rule names comes from the kernel.
+    let comp = c.ok(
+        "completions",
+        json!({"text": "matches water-jug*app", "column": 22}),
+    );
+    let labels: Vec<&str> = comp["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"water-jug*apply*fill"), "{labels:?}");
+
+    // Run without a limit, then stop it.
+    c.ok("evaluate", json!({"expression": "watch 1"}));
+    c.ok("continue", json!({}));
+    c.wait_event("continued", Duration::from_secs(10));
+    std::thread::sleep(Duration::from_millis(300));
+    c.ok("pause", json!({}));
+    let stopped = c.wait_event("stopped", Duration::from_secs(30));
+    assert!(
+        stopped["soar"]["decisions"]["1"].as_u64().unwrap() > 12,
+        "{stopped}"
+    );
+
+    // A second agent becomes a second thread.
+    let created = c.ok("soar/createAgent", json!({"name": "second"}));
+    assert_eq!(created["threadId"], 2);
+    let event = c.wait_event("thread", Duration::from_secs(10));
+    assert_eq!(event["reason"], "started");
+    let out = c.ok("evaluate", json!({"expression": "print s1", "threadId": 2}));
+    assert!(out["result"].as_str().unwrap().contains("S1"));
+
+    c.ok("disconnect", json!({"terminateDebuggee": true}));
+}
+
+/// How fast a traced run goes over SML: 200 decisions at watch 1, each a
+/// trace event the kernel waits on. Prints the rate; fails only if it is far
+/// too slow (which delayed acknowledgements cause, at about 25 a second).
+#[test]
+fn traced_run_speed() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agents/counter.soar");
+    let mut c = Client::new();
+    c.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+    c.ok("evaluate", json!({"expression": "watch 1"}));
+    let start = Instant::now();
+    c.ok("soar/run", json!({"unit": "decision", "count": 200}));
+    let stopped = c.wait_event("stopped", Duration::from_secs(60));
+    let elapsed = start.elapsed();
+    assert_eq!(stopped["soar"]["decisions"]["1"], 200, "{stopped}");
+    let rate = 200.0 / elapsed.as_secs_f64();
+    eprintln!("200 traced decisions in {elapsed:?}: {rate:.0} a second");
+    if cfg!(target_os = "linux") {
+        assert!(
+            rate > 60.0,
+            "traced run too slow: {rate:.0} decisions a second"
+        );
+    }
+    c.ok("disconnect", json!({}));
+}

@@ -1,78 +1,315 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { CoreClient, type DapEvent, type Transport } from "./protocol";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ConnectPanel, type ConnectRequest } from "./ConnectPanel";
+import { Prompt } from "./Prompt";
+import { TraceView } from "./TraceView";
+import {
+  CoreClient,
+  type CompletionTarget,
+  type DapEvent,
+  type ThreadInfo,
+  type Transport,
+} from "./protocol";
+import { isStopCommand } from "./soarText";
 
-interface TraceLine {
-  id: number;
-  kind: "command" | "output" | "error" | "event";
-  text: string;
+interface Connected {
+  kernel: string;
 }
 
-// The main window's five regions, from docs/design (Figure 1). Only the
-// toolbar, trace and interaction window do anything yet; the other regions
-// are filled in by stages 2 to 4.
+// The main window's five regions, from docs/design (Figure 1). Stage 1
+// fills the toolbar, the trace and the interaction window; the other
+// regions are filled in by stages 2 to 4.
 export function App({ transport }: { transport: Transport }) {
-  const [lines, setLines] = useState<TraceLine[]>([]);
-  const [status, setStatus] = useState("Connecting…");
-  const [decision, setDecision] = useState(0);
-  const [input, setInput] = useState("");
+  const [coreVersion, setCoreVersion] = useState<string | null>(null);
+  const [coreError, setCoreError] = useState<string | null>(null);
+  const [connected, setConnected] = useState<Connected | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [threads, setThreads] = useState<ThreadInfo[]>([]);
+  const [current, setCurrent] = useState<number | null>(null);
+  const [running, setRunning] = useState(false);
+  const [decisions, setDecisions] = useState<Record<string, number>>({});
+  const [versions, setVersions] = useState<Record<number, number>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+  const queue = useRef<{ threadId: number; command: string }[]>([]);
+  const [queued, setQueued] = useState(0);
+  const [runCount, setRunCount] = useState("10");
+  const [newAgent, setNewAgent] = useState<string | null>(null);
 
-  const client = useMemo(() => {
-    let nextId = 0;
-    const add = (kind: TraceLine["kind"], text: string) =>
-      setLines((ls) => [...ls, { id: nextId++, kind, text }]);
-    const onEvent = (e: DapEvent) => {
-      if (e.event === "stopped") {
-        const soar = e.body?.soar as { decision?: number } | undefined;
-        if (soar?.decision !== undefined) setDecision(soar.decision);
-        add("event", `stopped at decision ${soar?.decision ?? "?"}`);
+  const bump = useCallback((threadId?: number) => {
+    setVersions((v) => {
+      const next = { ...v };
+      for (const id of threadId === undefined ? Object.keys(next).map(Number) : [threadId]) {
+        next[id] = (next[id] ?? 0) + 1;
       }
-    };
-    return { core: new CoreClient(transport, onEvent), add };
-  }, [transport]);
+      return next;
+    });
+  }, []);
+
+  const client = useMemo(() => new CoreClient(transport), [transport]);
+
+  // Commands run one at a time, in the order typed.
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const execute = useCallback(
+    (threadId: number, command: string) => {
+      chain.current = chain.current.then(async () => {
+        try {
+          await client.request("evaluate", { expression: command, context: "repl", threadId });
+        } catch (e) {
+          setNotice(String(e));
+        }
+        bump(threadId);
+      });
+    },
+    [client, bump],
+  );
+
+  // Commands typed during a run go out at the next stop.
+  const flushQueue = useCallback(() => {
+    const pending = queue.current;
+    queue.current = [];
+    setQueued(0);
+    for (const q of pending) execute(q.threadId, q.command);
+  }, [execute]);
+
+  const refreshThreads = useCallback(async () => {
+    try {
+      const r = await client.request<{ threads: ThreadInfo[] }>("threads");
+      setThreads(r.threads);
+      setCurrent((c) => (c !== null && r.threads.some((t) => t.id === c) ? c : (r.threads[0]?.id ?? null)));
+    } catch {
+      // Not attached.
+    }
+  }, [client]);
+
+  useEffect(() => {
+    client.setEventHandler((e: DapEvent) => {
+      const body = e.body ?? {};
+      switch (e.event) {
+        case "soar/traceChanged":
+          bump(body.threadId as number);
+          break;
+        case "continued":
+          setRunning(true);
+          break;
+        case "stopped": {
+          setRunning(false);
+          flushQueue();
+          const soar = body.soar as { decisions?: Record<string, number> } | undefined;
+          if (soar?.decisions) setDecisions(soar.decisions);
+          bump();
+          break;
+        }
+        case "thread":
+          void refreshThreads();
+          break;
+        case "terminated":
+          setConnected(null);
+          setRunning(false);
+          setThreads([]);
+          setCurrent(null);
+          break;
+        case "output":
+          setNotice(String(body.output ?? "").trim());
+          break;
+      }
+    });
+  }, [client, bump, refreshThreads, flushQueue]);
+
+  useEffect(() => client.listen(), [client]);
 
   useEffect(() => {
     let cancelled = false;
-    client.core
-      .request("initialize", { adapterID: "soar", clientID: "soar-debugger" })
+    client
+      .request<{ soar?: { coreVersion?: string; kernel?: string | null } }>("initialize", {
+        adapterID: "soar",
+        clientID: "soar-debugger",
+      })
       .then((r) => {
         if (cancelled) return;
-        const soar = r.body?.soar as { coreVersion?: string; kernel?: string } | undefined;
-        setStatus(`${soar?.kernel ?? "kernel"} · core ${soar?.coreVersion ?? "?"}`);
+        setCoreVersion(r.soar?.coreVersion ?? "?");
+        if (r.soar?.kernel) {
+          setConnected({ kernel: r.soar.kernel });
+          void refreshThreads();
+        }
       })
-      .catch((e: unknown) => !cancelled && setStatus(`Not connected: ${String(e)}`));
+      .catch((e: unknown) => !cancelled && setCoreError(String(e)));
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, refreshThreads]);
 
-  const run = (command: string, args?: unknown) =>
-    client.core.request(command, args).catch((e: unknown) => client.add("error", String(e)));
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    const command = input.trim();
-    if (!command) return;
-    setInput("");
-    client.add("command", command);
+  const connect = async ({ command, args }: ConnectRequest) => {
+    setConnecting(true);
+    setConnectError(null);
     try {
-      const r = await client.core.request("evaluate", { expression: command, context: "repl" });
-      client.add("output", String(r.body?.result ?? ""));
-    } catch (err) {
-      client.add("error", String(err));
+      const r = await client.request<{ soar: { kernel: string; threads: ThreadInfo[] } }>(command, args);
+      setConnected({ kernel: r.soar.kernel });
+      setThreads(r.soar.threads);
+      setCurrent(r.soar.threads[0]?.id ?? null);
+      setDecisions({});
+      bump();
+    } catch (e) {
+      setConnectError(String(e));
+    } finally {
+      setConnecting(false);
     }
   };
+
+  const disconnect = async () => {
+    await client.request("disconnect", { terminateDebuggee: true }).catch(() => {});
+    setConnected(null);
+    setThreads([]);
+    setCurrent(null);
+    setRunning(false);
+  };
+
+  const runCommand = useCallback(
+    (command: string) => {
+      if (current === null) return;
+      if (running && !isStopCommand(command)) {
+        queue.current.push({ threadId: current, command });
+        setQueued(queue.current.length);
+      } else {
+        execute(current, command);
+      }
+    },
+    [current, running, execute],
+  );
+
+  const complete = useCallback(
+    async (text: string, column: number) => {
+      const r = await client.request<{ targets: CompletionTarget[] }>("completions", {
+        text,
+        column,
+        threadId: current,
+      });
+      return r.targets;
+    },
+    [client, current],
+  );
+
+  const run = (command: string, args: Record<string, unknown> = {}) =>
+    client.request(command, { threadId: current, ...args }).catch((e: unknown) => setNotice(String(e)));
+
+  const createAgent = async (name: string) => {
+    setNewAgent(null);
+    try {
+      const r = await client.request<{ threadId: number }>("soar/createAgent", { name });
+      await refreshThreads();
+      setCurrent(r.threadId);
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
+
+  if (!connected) {
+    return (
+      <div className="window disconnected">
+        <header className="toolbar">
+          <span className="status" role="status">
+            {coreError ? `Not connected: ${coreError}` : `Soar debugger · core ${coreVersion ?? "…"}`}
+          </span>
+        </header>
+        <ConnectPanel busy={connecting} error={connectError} onConnect={(r) => void connect(r)} />
+      </div>
+    );
+  }
+
+  const agent = threads.find((t) => t.id === current);
+  const decision = current !== null ? decisions[String(current)] : undefined;
+  const nRuns = Math.max(1, Number.parseInt(runCount, 10) || 1);
 
   return (
     <div className="window">
       <header className="toolbar">
-        <span className="agent-tab">soar1</span>
-        <button onClick={() => run("next", { threadId: 1 })}>Step decision</button>
-        <button onClick={() => run("continue", { threadId: 1 })}>Run</button>
-        <button onClick={() => run("pause", { threadId: 1 })}>Stop</button>
-        <span className="decision">Decision {decision}</span>
-        <span className="status" role="status">
-          {status}
+        <nav className="agent-tabs" aria-label="Agents">
+          {threads.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`agent-tab ${t.id === current ? "current" : ""}`}
+              aria-pressed={t.id === current}
+              onClick={() => setCurrent(t.id)}
+            >
+              {t.name}
+            </button>
+          ))}
+          {newAgent === null ? (
+            <button type="button" className="agent-add" title="Create an agent" onClick={() => setNewAgent("")}>
+              +
+            </button>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (newAgent.trim()) void createAgent(newAgent.trim());
+              }}
+            >
+              <input
+                autoFocus
+                aria-label="New agent name"
+                placeholder="agent name"
+                value={newAgent}
+                onChange={(e) => setNewAgent(e.target.value)}
+                onBlur={() => !newAgent && setNewAgent(null)}
+                onKeyDown={(e) => e.key === "Escape" && setNewAgent(null)}
+              />
+            </form>
+          )}
+        </nav>
+        <div className="run-controls" role="group" aria-label="Run controls">
+          <button type="button" disabled={running} onClick={() => void run("stepIn")} title="Run one phase">
+            Step phase
+          </button>
+          <button type="button" disabled={running} onClick={() => void run("next")} title="Run one decision">
+            Step decision
+          </button>
+          <span className="run-n">
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => void run("soar/run", { unit: "decision", count: nRuns })}
+            >
+              Run {nRuns}
+            </button>
+            <input
+              aria-label="Decisions to run"
+              value={runCount}
+              inputMode="numeric"
+              onChange={(e) => setRunCount(e.target.value)}
+            />
+          </span>
+          <button type="button" disabled={running} onClick={() => void run("continue")}>
+            Run
+          </button>
+          <button type="button" disabled={!running} onClick={() => void run("pause")}>
+            Stop
+          </button>
+          <select
+            aria-label="Watch level"
+            defaultValue=""
+            onChange={(e) => {
+              if (e.target.value) runCommand(`watch ${e.target.value}`);
+              e.target.value = "";
+            }}
+          >
+            <option value="">Watch…</option>
+            <option value="0">0 none</option>
+            <option value="1">1 decisions</option>
+            <option value="2">2 phases</option>
+            <option value="3">3 firings</option>
+            <option value="4">4 WMEs</option>
+            <option value="5">5 preferences</option>
+          </select>
+        </div>
+        <span className="decision">Decision {decision ?? "–"}</span>
+        <span className="status" role="status" title={notice ?? undefined}>
+          <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
+          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
         </span>
+        <button type="button" onClick={() => void disconnect()}>
+          Disconnect
+        </button>
       </header>
 
       <aside className="left">
@@ -81,23 +318,35 @@ export function App({ transport }: { transport: Transport }) {
       </aside>
 
       <main className="center">
-        <section className="trace" aria-label="Trace">
-          {lines.map((l) => (
-            <div key={l.id} className={`line ${l.kind}`}>
-              {l.kind === "command" ? `soar1> ${l.text}` : l.text}
-            </div>
-          ))}
-        </section>
-        <form className="prompt" onSubmit={submit}>
-          <label htmlFor="command">soar1&gt;</label>
-          <input
-            id="command"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </form>
+        {current !== null && agent ? (
+          <>
+            <TraceView
+              key={current}
+              client={client}
+              threadId={current}
+              version={versions[current] ?? 0}
+              onCommand={runCommand}
+              onNotice={setNotice}
+            />
+            <Prompt
+              agent={agent.name}
+              running={running}
+              queued={queued}
+              onSubmit={runCommand}
+              complete={complete}
+            />
+          </>
+        ) : (
+          <p className="muted panel">The kernel has no agents. Create one with +.</p>
+        )}
+        {notice && (
+          <div className="notice" role="note">
+            <span>{notice}</span>
+            <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
+              ×
+            </button>
+          </div>
+        )}
       </main>
 
       <aside className="right">
