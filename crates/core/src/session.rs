@@ -30,6 +30,10 @@
 //! working memory to any DAP client. Once a client has asked for state,
 //! working memory is read at every stop, before `stopped` is sent.
 //!
+//! Rules (stage 3): `soar/rules`, `soar/rule`, `soar/whyNot`,
+//! `soar/ruleEdit`, `soar/ruleBreak` and `soar/openInEditor`; see
+//! [`rule_requests`].
+//!
 //! Events: `initialized`, `continued`, `stopped` (with `soar.decisions` per
 //! thread), `thread`, `output`, `terminated`, and `soar/traceChanged`
 //! (sent at most every 50 ms per agent while its trace grows).
@@ -37,6 +41,9 @@
 //! Requests that run the kernel answer at once and run on a thread of their
 //! own, so `pause` and other requests are served while the kernel runs.
 
+mod rule_requests;
+
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -178,6 +185,11 @@ struct State {
     task_panel: TaskPanelConfig,
     /// Numbers for identifiers, for DAP `variablesReference`s.
     ids: IdNumbers,
+    /// Source files of rules, remembered for rules since edited at the
+    /// prompt (the kernel then reports no file).
+    rule_files: HashMap<String, String>,
+    /// Rules found in source files, by path.
+    scanned: HashMap<String, rule_requests::ScannedFile>,
 }
 
 impl State {
@@ -354,8 +366,20 @@ impl Session {
                     .unwrap_or("soar");
                 let launched =
                     LaunchedKernel::start(soar, port_arg(args)?).map_err(|e| e.to_string())?;
-                let adapter =
-                    SmlAdapter::connect("127.0.0.1", launched.port).map_err(|e| e.to_string())?;
+                // A kernel that has just started listening can still drop the
+                // first connection (it is busy with the launcher's probe), so
+                // try a few times.
+                let mut tries = 0;
+                let adapter = loop {
+                    match SmlAdapter::connect("127.0.0.1", launched.port) {
+                        Ok(a) => break a,
+                        Err(e) if tries >= 5 => return Err(e.to_string()),
+                        Err(_) => {
+                            tries += 1;
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                };
                 let body = self
                     .install(Arc::new(adapter), Some(launched))
                     .map_err(|e| e.to_string())?;
@@ -804,7 +828,9 @@ impl Session {
                 drop(launched);
                 Ok(Value::Null)
             }
-            other => Err(format!("unsupported request: {other}")),
+            other => self
+                .rule_request(req)
+                .unwrap_or_else(|| Err(format!("unsupported request: {other}"))),
         }
     }
 
@@ -1592,6 +1618,67 @@ mod tests {
         assert!(vars.iter().any(|v| v["value"] == "O1 +"));
         let support = h.ok("soar/wmeSupport", json!({"id": "S1"}));
         assert_eq!(support["support"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn rules_matches_history_why_not_and_edits() {
+        let mut h = Harness::new();
+        h.ok("evaluate", json!({"expression": "watch 3"}));
+        h.ok("soar/run", json!({"unit": "decision", "count": 2}));
+        h.wait_event("stopped");
+        let list = h.ok("soar/rules", json!({}));
+        let rules = list["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["role"], "propose");
+        assert_eq!(rules[0]["firings"], 2);
+        assert_eq!(rules[1]["kind"], "user");
+
+        let rule = h.ok("soar/rule", json!({"name": "fake*propose*wait"}));
+        assert_eq!(rule["history"].as_array().unwrap().len(), 2);
+        // A firing belongs to the decision before it: proposals fire before
+        // the decision that selects.
+        assert_eq!(rule["history"][1]["decision"], 1);
+        assert_eq!(rule["matches"]["complete"], 1);
+        assert_eq!(
+            rule["matches"]["instantiations"][0]["bindings"]["<s>"],
+            "S1"
+        );
+        let rule = h.ok("soar/rule", json!({"name": "fake*apply*wait"}));
+        assert_eq!(rule["matches"]["conditions"][1]["failing"], true);
+        assert_eq!(rule["matches"]["matched"], 1);
+        assert!(!response(&h.request("soar/rule", json!({}))[0]).success);
+
+        let why = h.ok("soar/whyNot", json!({"pattern": "(S1 ^waited *)"}));
+        assert_eq!(why["candidates"][0]["rule"], "fake*apply*wait");
+        assert_eq!(why["candidates"][0]["failing"], "(<s> ^operator <o>)");
+        assert!(!response(&h.request("soar/whyNot", json!({"pattern": "nonsense"}))[0]).success);
+
+        let path = std::env::temp_dir().join(format!("rule-edit-{}.soar", std::process::id()));
+        std::fs::write(
+            &path,
+            "# top\nsp {fake*apply*wait\n  (state <s>)\n-->\n  (<s> ^a b)\n}\n",
+        )
+        .unwrap();
+        let file = path.to_string_lossy().into_owned();
+        let text = "sp {fake*apply*wait\n  (state <s>)\n-->\n  (<s> ^waited yes)\n}";
+        let edit = h.ok(
+            "soar/ruleEdit",
+            json!({"text": text, "writeToFile": true, "file": file}),
+        );
+        assert_eq!(edit["written"], file.as_str());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, format!("# top\n{text}\n"));
+        // The file is remembered for the rule from now on.
+        let rule = h.ok("soar/rule", json!({"name": "fake*apply*wait"}));
+        assert_eq!(rule["file"], file.as_str());
+        assert_eq!(rule["line"], 2);
+        assert_eq!(rule["source"], text);
+        std::fs::remove_file(&path).unwrap();
+        let brk = h.ok(
+            "soar/ruleBreak",
+            json!({"name": "fake*apply*wait", "enable": true}),
+        );
+        assert_eq!(brk["breakpoint"], true);
     }
 
     #[test]

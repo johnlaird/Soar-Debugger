@@ -48,6 +48,8 @@ interface Props {
   selectedId?: string;
   /** A trace line to scroll to; `n` changes for each request. */
   locate?: { index: number; n: number };
+  /** Opens a rule in the rule view; without it, a click prints the rule. */
+  onRule?: (rule: string) => void;
 }
 
 /**
@@ -64,6 +66,7 @@ export function TraceView({
   onSelectId,
   selectedId,
   locate,
+  onRule,
 }: Props) {
   const [groups, setGroups] = useState<Set<string>>(() => new Set(KIND_GROUPS.map((g) => g.key)));
   const [fold, setFold] = useState<FoldSpec>({
@@ -378,6 +381,7 @@ export function TraceView({
               onLeaveId={leaveId}
               onSelectId={onSelectId}
               selectedId={selectedId}
+              onRule={onRule}
             />
           ))}
         </div>
@@ -402,6 +406,7 @@ interface LineProps {
   onLeaveId: () => void;
   onSelectId?: (id: string) => void;
   selectedId?: string;
+  onRule?: (rule: string) => void;
 }
 
 function TraceLine({
@@ -415,6 +420,7 @@ function TraceLine({
   onLeaveId,
   onSelectId,
   selectedId,
+  onRule,
 }: LineProps) {
   const folded = (row.hidden ?? 0) > 0;
   const prefix =
@@ -430,7 +436,11 @@ function TraceLine({
     body = (
       <>
         {verb}
-        <a className="rule" onClick={() => onCommand(`print ${row.rule}`)} title="Print this rule">
+        <a
+          className="rule"
+          onClick={() => (onRule ? onRule(row.rule!) : onCommand(`print ${row.rule}`))}
+          title={onRule ? "Open this rule" : "Print this rule"}
+        >
           {row.rule}
         </a>
       </>

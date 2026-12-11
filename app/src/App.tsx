@@ -10,6 +10,7 @@ import {
   type Transport,
 } from "./protocol";
 import { isStopCommand } from "./soarText";
+import { RulesView } from "./RulesView";
 import { GoalStack, Inspector, TaskPanel } from "./StateViews";
 import { WmIndex, type Selection, type WmView } from "./state";
 
@@ -41,6 +42,13 @@ export function App({ transport }: { transport: Transport }) {
   const [stateTick, setStateTick] = useState({ n: 0, refresh: false });
   const [selection, setSelection] = useState<Selection>({});
   const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
+  // Stage 3: the rules layout, and a rule to open in it.
+  const [layout, setLayout] = useState<"debug" | "rules">("debug");
+  const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
+  const showRule = useCallback((name: string) => {
+    setOpenRule((o) => ({ name, n: (o?.n ?? 0) + 1 }));
+    setLayout("rules");
+  }, []);
   const bumpState = useCallback((refresh: boolean) => setStateTick((t) => ({ n: t.n + 1, refresh })), []);
 
   const bump = useCallback((threadId?: number) => {
@@ -252,9 +260,26 @@ export function App({ transport }: { transport: Transport }) {
   const decision = current !== null ? decisions[String(current)] : undefined;
   const nRuns = Math.max(1, Number.parseInt(runCount, 10) || 1);
 
+  const noticeBox = notice && (
+    <div className="notice" role="note">
+      <span>{notice}</span>
+      <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
+        ×
+      </button>
+    </div>
+  );
+
   return (
-    <div className="window">
+    <div className={`window layout-${layout}`}>
       <header className="toolbar">
+        <div className="layout-switch" role="tablist" aria-label="Layout">
+          <button type="button" role="tab" aria-selected={layout === "debug"} onClick={() => setLayout("debug")}>
+            Run
+          </button>
+          <button type="button" role="tab" aria-selected={layout === "rules"} onClick={() => setLayout("rules")}>
+            Rules
+          </button>
+        </div>
         <nav className="agent-tabs" aria-label="Agents">
           {threads.map((t) => (
             <button
@@ -345,7 +370,7 @@ export function App({ transport }: { transport: Transport }) {
         </button>
       </header>
 
-      <aside className="left">
+      <aside className="left" hidden={layout !== "debug"}>
         <GoalStack
           index={wm}
           selection={selection}
@@ -357,7 +382,7 @@ export function App({ transport }: { transport: Transport }) {
         )}
       </aside>
 
-      <main className="center">
+      <main className="center" hidden={layout !== "debug"}>
         {current !== null && agent ? (
           <>
             <TraceView
@@ -366,6 +391,7 @@ export function App({ transport }: { transport: Transport }) {
               threadId={current}
               version={versions[current] ?? 0}
               onCommand={runCommand}
+              onRule={showRule}
               onNotice={setNotice}
               onSelectId={(id) => setSelection({ id })}
               selectedId={selection.id}
@@ -382,17 +408,10 @@ export function App({ transport }: { transport: Transport }) {
         ) : (
           <p className="muted panel">The kernel has no agents. Create one with +.</p>
         )}
-        {notice && (
-          <div className="notice" role="note">
-            <span>{notice}</span>
-            <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
-              ×
-            </button>
-          </div>
-        )}
+        {layout === "debug" && noticeBox}
       </main>
 
-      <aside className="right">
+      <aside className="right" hidden={layout !== "debug"}>
         {current !== null && (
           <Inspector
             client={client}
@@ -400,14 +419,41 @@ export function App({ transport }: { transport: Transport }) {
             index={wm}
             selection={selection}
             onSelect={setSelection}
-            onRule={(rule) => runCommand(`print ${rule}`)}
+            onRule={showRule}
           />
         )}
       </aside>
 
-      <footer className="timeline">
+      <footer className="timeline" hidden={layout !== "debug"}>
         <Placeholder title="Decision timeline" stage={4} />
       </footer>
+
+      {layout === "rules" && (
+        <main className="rules-area">
+          {current !== null ? (
+            <RulesView
+              key={current}
+              client={client}
+              threadId={current}
+              version={stateTick.n}
+              decision={decision ?? 0}
+              open={openRule}
+              onSelectId={(id) => {
+                setSelection({ id });
+                setLayout("debug");
+              }}
+              onLocate={(index) => {
+                setLocate((l) => ({ index, n: (l?.n ?? 0) + 1 }));
+                setLayout("debug");
+              }}
+              onNotice={setNotice}
+            />
+          ) : (
+            <p className="muted panel">The kernel has no agents.</p>
+          )}
+          {noticeBox}
+        </main>
+      )}
     </div>
   );
 }
