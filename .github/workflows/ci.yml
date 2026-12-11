@@ -73,13 +73,37 @@ jobs:
         working-directory: app
         run: npx tauri build --ci
 
+      # Linux: one artifact per package so a download holds only the one you need
+      # (the AppImage bundles WebKitGTK and is far larger than the .deb or .rpm).
       - uses: actions/upload-artifact@v5
+        if: runner.os == 'Linux'
+        with:
+          name: soar-debugger-Linux-deb
+          path: target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v5
+        if: runner.os == 'Linux'
+        with:
+          name: soar-debugger-Linux-rpm
+          path: target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v5
+        if: runner.os == 'Linux'
+        with:
+          name: soar-debugger-Linux-AppImage
+          path: target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v5
+        if: runner.os != 'Linux'
         with:
           name: soar-debugger-${{ runner.os }}
           path: |
-            target/release/bundle/**/*.deb
-            target/release/bundle/**/*.rpm
-            target/release/bundle/**/*.AppImage
             target/release/bundle/**/*.dmg
             target/release/bundle/**/*.msi
             target/release/bundle/**/*-setup.exe
