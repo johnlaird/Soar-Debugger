@@ -13,14 +13,18 @@ import { isStopCommand } from "./soarText";
 import { RulesView } from "./RulesView";
 import { GoalStack, Inspector, TaskPanel } from "./StateViews";
 import { WmIndex, type Selection, type WmView } from "./state";
+import { Timeline } from "./Timeline";
+import { BreakpointsPanel } from "./BreakpointsPanel";
+import type { DecisionRecord, Hit } from "./history";
 
 interface Connected {
   kernel: string;
 }
 
-// The main window's five regions, from docs/design (Figure 1). Stage 1
-// fills the toolbar, the trace and the interaction window; the other
-// regions are filled in by stages 2 to 4.
+// The main window's five regions, from docs/design (Figure 1): the toolbar,
+// the trace and interaction window (stage 1), the goal stack, task panel
+// and inspector (stage 2), and the decision timeline with breakpoints
+// (stage 4). The rules layout (stage 3) replaces them.
 export function App({ transport }: { transport: Transport }) {
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
   const [coreError, setCoreError] = useState<string | null>(null);
@@ -49,6 +53,10 @@ export function App({ transport }: { transport: Transport }) {
     setOpenRule((o) => ({ name, n: (o?.n ?? 0) + 1 }));
     setLayout("rules");
   }, []);
+  // Stage 4: looking back at an earlier decision, and breakpoint hits.
+  const [viewing, setViewing] = useState<number | null>(null);
+  const [marksPerDecision, setMarksPerDecision] = useState(false);
+  const [lastHit, setLastHit] = useState<Hit | null>(null);
   const bumpState = useCallback((refresh: boolean) => setStateTick((t) => ({ n: t.n + 1, refresh })), []);
 
   const bump = useCallback((threadId?: number) => {
@@ -112,8 +120,14 @@ export function App({ transport }: { transport: Transport }) {
         case "stopped": {
           setRunning(false);
           flushQueue();
-          const soar = body.soar as { decisions?: Record<string, number> } | undefined;
+          const soar = body.soar as { decisions?: Record<string, number>; hits?: Hit[] } | undefined;
           if (soar?.decisions) setDecisions(soar.decisions);
+          setViewing(null);
+          const hit = soar?.hits?.[0];
+          if (hit) {
+            setLastHit(hit);
+            setNotice(`Breakpoint: ${hit.description} (decision ${hit.decision})`);
+          }
           bump();
           bumpState(false);
           break;
@@ -162,14 +176,22 @@ export function App({ transport }: { transport: Transport }) {
   useEffect(() => {
     if (!attached || current === null || running) return;
     let cancelled = false;
+    const args =
+      viewing !== null
+        ? { threadId: current, decision: viewing }
+        : { threadId: current, refresh: stateTick.refresh, marks: marksPerDecision ? "decision" : "stop" };
     client
-      .request<WmView>("soar/state", { threadId: current, refresh: stateTick.refresh })
+      .request<WmView>("soar/state", args)
       .then((v) => !cancelled && setWm(new WmIndex(v)))
-      .catch(() => !cancelled && setWm(null));
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setWm(null);
+        if (viewing !== null) setNotice(String(e));
+      });
     return () => {
       cancelled = true;
     };
-  }, [client, attached, current, running, stateTick]);
+  }, [client, attached, current, running, stateTick, viewing, marksPerDecision]);
 
   // A new agent tab starts with nothing selected.
   const [selectionAgent, setSelectionAgent] = useState(current);
@@ -177,6 +199,7 @@ export function App({ transport }: { transport: Transport }) {
     setSelectionAgent(current);
     setSelection({});
     setWm(null);
+    setViewing(null);
   }
 
   const connect = async ({ command, args }: ConnectRequest) => {
@@ -259,6 +282,15 @@ export function App({ transport }: { transport: Transport }) {
   const agent = threads.find((t) => t.id === current);
   const decision = current !== null ? decisions[String(current)] : undefined;
   const nRuns = Math.max(1, Number.parseInt(runCount, 10) || 1);
+
+  const lookBack = (d: number | null, record?: DecisionRecord) => {
+    setViewing(d);
+    if (record) setLocate((l) => ({ index: record.traceIndex, n: (l?.n ?? 0) + 1 }));
+  };
+  const rerunTo = (d: number) => {
+    setViewing(null);
+    void run("soar/rerunTo", { decision: d });
+  };
 
   const noticeBox = notice && (
     <div className="notice" role="note">
@@ -378,11 +410,46 @@ export function App({ transport }: { transport: Transport }) {
           onLocate={(index) => setLocate((l) => ({ index, n: (l?.n ?? 0) + 1 }))}
         />
         {current !== null && (
-          <TaskPanel client={client} threadId={current} index={wm} selection={selection} onSelect={setSelection} />
+          <TaskPanel
+            client={client}
+            threadId={current}
+            index={wm}
+            decision={viewing ?? undefined}
+            selection={selection}
+            onSelect={setSelection}
+          />
         )}
       </aside>
 
       <main className="center" hidden={layout !== "debug"}>
+        {viewing !== null && (
+          <div className="lookback" role="status">
+            <span>
+              <strong>Looking back at decision {viewing.toLocaleString()}.</strong> All views show the agent as it was
+              then; the agent itself is stopped at {(decision ?? 0).toLocaleString()}.
+            </span>
+            <button type="button" disabled={viewing <= 0} onClick={() => setViewing(viewing - 1)}>
+              ◀ 1
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewing(viewing + 1 >= (decision ?? 0) ? null : viewing + 1)}
+            >
+              1 ▶
+            </button>
+            <button type="button" className="primary" onClick={() => setViewing(null)}>
+              Return to now
+            </button>
+            <button
+              type="button"
+              disabled={running}
+              title="init-soar, then run to this decision: exact only if the environment is deterministic"
+              onClick={() => rerunTo(viewing)}
+            >
+              Re-run to here (init-soar)
+            </button>
+          </div>
+        )}
         {current !== null && agent ? (
           <>
             <TraceView
@@ -425,7 +492,27 @@ export function App({ transport }: { transport: Transport }) {
       </aside>
 
       <footer className="timeline" hidden={layout !== "debug"}>
-        <Placeholder title="Decision timeline" stage={4} />
+        {current !== null && (
+          <>
+            <Timeline
+              key={current}
+              client={client}
+              threadId={current}
+              version={stateTick.n}
+              now={decision}
+              viewing={viewing}
+              onView={lookBack}
+              marksPerDecision={marksPerDecision}
+              onMarksPerDecision={setMarksPerDecision}
+            />
+            <BreakpointsPanel
+              client={client}
+              version={stateTick.n}
+              lastHit={lastHit}
+              onShowDecision={(d) => lookBack(d === decision ? null : d)}
+            />
+          </>
+        )}
       </footer>
 
       {layout === "rules" && (
@@ -455,14 +542,5 @@ export function App({ transport }: { transport: Transport }) {
         </main>
       )}
     </div>
-  );
-}
-
-function Placeholder({ title, stage }: { title: string; stage: number }) {
-  return (
-    <section className="panel">
-      <h2>{title}</h2>
-      <p className="muted">Arrives in stage {stage}.</p>
-    </section>
   );
 }

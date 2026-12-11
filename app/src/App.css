@@ -38,7 +38,7 @@ button:disabled {
 .window {
   display: grid;
   grid-template-columns: 240px 1fr 380px;
-  grid-template-rows: auto 1fr 80px;
+  grid-template-rows: auto 1fr 250px;
   grid-template-areas:
     "toolbar toolbar toolbar"
     "left center right"
@@ -160,6 +160,17 @@ button:disabled {
 
 .timeline {
   grid-area: timeline;
+  display: grid;
+  grid-template-columns: 1fr 360px;
+  gap: 1px;
+  background: #d0d7de;
+  overflow: hidden;
+}
+
+.timeline > * {
+  background: #fff;
+  overflow: auto;
+  min-width: 0;
 }
 
 .center {
@@ -1195,4 +1206,197 @@ table.bindings-table {
 .history-chart .tick {
   font-size: 11px;
   fill: #8c959f;
+}
+
+/* ---- Stage 4: timeline, looking back, breakpoints ---- */
+
+.lookback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #fff8e1;
+  border-bottom: 1px solid #e3b341;
+}
+
+.lookback span {
+  flex: 1 1 320px;
+}
+
+button.primary {
+  background: #2f6fde;
+  border-color: #2f6fde;
+  color: #fff;
+}
+
+.timeline-panel .panel-head {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.timeline-panel .panel-head > .muted:nth-child(2) {
+  margin-left: auto;
+}
+
+label.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: #57606a;
+}
+
+.timeline-plot {
+  width: 100%;
+}
+
+.timeline-plot svg {
+  display: block;
+  cursor: crosshair;
+  font-size: 11px;
+}
+
+.timeline-plot .grid {
+  stroke: #eaeef2;
+}
+
+.timeline-plot .tick {
+  fill: #57606a;
+  text-anchor: middle;
+}
+
+.timeline-plot .lane-label {
+  fill: #57606a;
+}
+
+.timeline-plot .bar-op rect {
+  fill: #dbe7ff;
+  stroke: #6f93d8;
+}
+
+.timeline-plot .bar-state rect {
+  fill: #fdebd3;
+  stroke: #e0a25a;
+}
+
+.timeline-plot .bar-label {
+  fill: #24292f;
+  pointer-events: none;
+}
+
+.timeline-plot .output-mark {
+  fill: #8250df;
+}
+
+.timeline-plot .error-mark {
+  fill: #cf222e;
+}
+
+.timeline-plot .firing-bar {
+  fill: #a8b3c2;
+}
+
+.timeline-plot .hit-mark {
+  fill: #cf222e;
+}
+
+.timeline-plot .gap-mark {
+  stroke: #8c959f;
+  stroke-dasharray: 2 3;
+}
+
+.timeline-plot .now-line {
+  stroke: #2f6fde;
+  stroke-width: 2;
+}
+
+.timeline-plot .view-line {
+  stroke: #d4a017;
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+}
+
+.timeline-panel .gaps {
+  margin: 0 0 4px;
+}
+
+.breakpoints .bp-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.breakpoints .bp-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #eaeef2;
+}
+
+.breakpoints .bp-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid #8c959f;
+  flex: none;
+}
+
+.breakpoints li.on .bp-dot {
+  background: #cf222e;
+  border-color: #cf222e;
+}
+
+.breakpoints .bp-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.breakpoints .bp-title {
+  font-weight: 600;
+}
+
+.breakpoints li.off .bp-title {
+  color: #8c959f;
+}
+
+.breakpoints .bp-detail {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #57606a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.breakpoints .bp-list button {
+  border: none;
+  background: none;
+  color: #57606a;
+}
+
+.breakpoints .bp-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.breakpoints .bp-add input {
+  flex: 1 1 140px;
+}
+
+.breakpoints .bp-add input.narrow {
+  flex: 0 0 90px;
+}
+
+.breakpoints .last-hit {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+}
+
+.muted.small {
+  font-size: 11px;
 }

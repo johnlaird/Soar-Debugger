@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::trace::{TraceItem, TraceKind};
+use crate::history::TraceSettings;
+use crate::trace::{TraceItem, TraceKind, WmeRef};
 
 /// How far a run request should go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,9 +168,10 @@ pub trait KernelAdapter: Send + Sync {
 /// An in-memory kernel for tests and for running the app without Soar.
 ///
 /// It starts with one agent, `soar1`. Each decision selects a `wait`
-/// operator and, at higher watch levels, also traces phases and a firing.
-/// It understands `run` (with `-d`, `-p` and a count), `stop-soar`,
-/// `watch N`, `print --all --name` and echoes anything else.
+/// operator and, as its trace settings ask, also traces phases, a firing
+/// and the WME changes. It understands `run` (with `-d`, `-p` and a count),
+/// `stop-soar`, `watch N`, `trace` (with no arguments, or flags with an
+/// optional `remove`), `print --all --name` and echoes anything else.
 pub struct FakeKernel {
     state: Mutex<FakeState>,
     stop_requested: AtomicBool,
@@ -181,7 +183,7 @@ pub struct FakeKernel {
 struct FakeState {
     agents: Vec<String>,
     decisions: HashMap<String, u64>,
-    watch: u32,
+    trace: TraceSettings,
     running: bool,
     connected: bool,
 }
@@ -206,7 +208,7 @@ impl FakeKernel {
             state: Mutex::new(FakeState {
                 agents: vec![Self::AGENT.to_owned()],
                 decisions: HashMap::from([(Self::AGENT.to_owned(), 0)]),
-                watch: 1,
+                trace: TraceSettings::LEVEL_1,
                 running: false,
                 connected: true,
             }),
@@ -254,18 +256,18 @@ impl FakeKernel {
                 interrupted = true;
                 break;
             }
-            let (decision, watch, agents) = {
+            let (decision, trace, agents) = {
                 let mut state = self.state.lock().unwrap();
                 let agents = state.agents.clone();
                 for a in &agents {
                     *state.decisions.entry(a.clone()).or_default() += 1;
                 }
-                (state.decisions[agent], state.watch, agents)
+                (state.decisions[agent], state.trace, agents)
             };
             for a in agents {
                 self.emit(KernelEvent::Trace {
                     agent: a,
-                    items: fake_decision_items(decision, watch),
+                    items: fake_decision_items(decision, &trace),
                 });
             }
             done += 1;
@@ -287,20 +289,119 @@ impl FakeKernel {
     }
 }
 
-fn fake_decision_items(decision: u64, watch: u32) -> Vec<TraceItem> {
+fn fake_decision_items(decision: u64, trace: &TraceSettings) -> Vec<TraceItem> {
     let mut items = Vec::new();
-    if watch >= 2 {
+    let wme = |add: bool, t: u64, id: &str, attr: &str, value: String, acceptable: bool| {
+        let kind = if add {
+            TraceKind::WmeAdd
+        } else {
+            TraceKind::WmeRemove
+        };
+        let arrow = if add { "=>WM" } else { "<=WM" };
+        TraceItem {
+            wme: Some(WmeRef {
+                timetag: t,
+                id: id.to_owned(),
+                attr: attr.to_owned(),
+                value: value.clone(),
+                acceptable,
+            }),
+            ..TraceItem::new(kind, format!("{arrow}: ({t}: {id} ^{attr} {value})"))
+        }
+    };
+    // The WMEs of `fake_wm`: decision d replaces d-1's operator.
+    let wme_changes = |add: bool, d: u64| {
+        let t = 100 + 3 * d;
+        vec![
+            wme(add, t, "S1", "operator", format!("O{d}"), true),
+            wme(add, t + 1, "S1", "operator", format!("O{d}"), false),
+            wme(
+                add,
+                t + 2,
+                &format!("O{d}"),
+                "name",
+                "wait".to_owned(),
+                false,
+            ),
+        ]
+    };
+    if trace.phases {
         items.push(TraceItem::phase("propose"));
     }
-    if watch >= 3 {
+    if trace.user_rules {
         items.push(TraceItem::firing("fake*propose*wait", false));
     }
-    let id = format!("O{decision}");
-    items.push(TraceItem::operator(decision, 1, &id, "wait"));
-    if watch >= 2 {
+    if trace.decisions {
+        let id = format!("O{decision}");
+        items.push(TraceItem::operator(decision, 1, &id, "wait"));
+    }
+    if trace.wmes {
+        if decision > 1 {
+            items.extend(wme_changes(false, decision - 1));
+        }
+        items.extend(wme_changes(true, decision));
+    }
+    if trace.phases {
         items.push(TraceItem::phase("apply"));
     }
     items
+}
+
+/// Reads `watch N` levels and `trace` flags into the fake's settings.
+fn fake_trace(settings: &mut TraceSettings, args: &[&str]) -> Result<(), String> {
+    if let [level] = args
+        && let Ok(n) = level.parse::<u32>()
+    {
+        let firings = n >= 3;
+        *settings = TraceSettings {
+            decisions: n >= 1,
+            phases: n >= 2,
+            default_rules: firings,
+            user_rules: firings,
+            chunks: firings,
+            justifications: firings,
+            templates: firings,
+            wmes: n >= 4,
+            preferences: n >= 5,
+        };
+        return Ok(());
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let on = args.get(i + 1) != Some(&"remove");
+        let slot = match args[i] {
+            "-d" | "--decisions" => &mut settings.decisions,
+            "-p" | "--phases" => &mut settings.phases,
+            "-D" | "--default-productions" => &mut settings.default_rules,
+            "-u" | "--user-productions" => &mut settings.user_rules,
+            "-c" | "--chunks" => &mut settings.chunks,
+            "-j" | "--justifications" => &mut settings.justifications,
+            "-T" | "--templates" => &mut settings.templates,
+            "-w" | "--wmes" => &mut settings.wmes,
+            "-r" | "--preferences" => &mut settings.preferences,
+            other => return Err(format!("bad trace option: {other}")),
+        };
+        *slot = on;
+        i += if on { 1 } else { 2 };
+    }
+    Ok(())
+}
+
+/// What `trace` prints, in Soar 9.6's layout.
+fn fake_trace_report(s: &TraceSettings) -> String {
+    let on = |b: bool| if b { "on" } else { "off" };
+    format!(
+        "Operator decisions and states   {}   -d, --decisions\nPhases   {}   -p, --phases\nDefault rules   {}   -D, --default\nUser rules   {}   -u, --user\nChunks   {}   -c, --chunks\nJustifications   {}   -j, --justifications\nTemplates   {}   -T, --template\nWME additions and removals   {}   -w, --wmes\nPreferences   {}   -r, --preferences\n",
+        on(s.decisions),
+        on(s.phases),
+        on(s.default_rules),
+        on(s.user_rules),
+        on(s.chunks),
+        on(s.justifications),
+        on(s.templates),
+        on(s.wmes),
+        on(s.preferences)
+    )
 }
 
 /// The fake agent's two rules, as `print` shows them.
@@ -379,13 +480,23 @@ impl KernelAdapter for FakeKernel {
                 self.stop_requested.store(true, Ordering::SeqCst);
                 Ok(CommandOutput::ok(""))
             }
-            ["watch" | "w" | "trace", level] => match level.parse::<u32>() {
-                Ok(level) => {
-                    self.state.lock().unwrap().watch = level;
-                    Ok(CommandOutput::ok(format!("Trace level {level} enabled")))
+            ["trace"] => Ok(CommandOutput::ok(fake_trace_report(
+                &self.state.lock().unwrap().trace,
+            ))),
+            ["watch" | "w" | "trace", args @ ..] => {
+                let mut state = self.state.lock().unwrap();
+                match fake_trace(&mut state.trace, args) {
+                    Ok(()) => Ok(CommandOutput::ok("")),
+                    Err(e) => Ok(CommandOutput::error(e)),
                 }
-                Err(_) => Ok(CommandOutput::error(format!("bad watch level: {level}"))),
-            },
+            }
+            ["init-soar"] => {
+                let mut state = self.state.lock().unwrap();
+                for d in state.decisions.values_mut() {
+                    *d = 0;
+                }
+                Ok(CommandOutput::ok("Agent reinitialized."))
+            }
             ["print", "--filename", "--name", "--user"] => Ok(CommandOutput::ok(
                 "_unknown_: fake*propose*wait \n_unknown_: fake*apply*wait \n",
             )),

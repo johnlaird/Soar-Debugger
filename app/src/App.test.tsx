@@ -16,6 +16,7 @@ interface FakeCore extends Transport {
 function fakeCore(): FakeCore {
   let seq = 1;
   let decisions = 0;
+  let breakpoints: Record<string, unknown>[] = [];
   let listener: ((e: DapEvent) => void) | undefined;
   const records: TraceRow[] = [];
   const push = (kind: TraceRow["kind"], text: string, parent?: number) => {
@@ -204,6 +205,39 @@ function fakeCore(): FakeCore {
           const commands = ["matches", "print", "run"].filter((c) => c.startsWith(text));
           return [ok({ targets: commands.map((label) => ({ label, start: 0, length: text.length })) })];
         }
+        case "soar/history": {
+          const records = Array.from({ length: decisions }, (_, i) => ({
+            decision: i + 1,
+            traceIndex: i,
+            lines: [{ depth: 1, kind: "operator", id: `O${i + 1}`, name: "wait" }],
+            firings: 2,
+            changes: 6,
+            outputs: i === 1 ? ["move"] : undefined,
+            hits: i === 1 ? [1] : undefined,
+          }));
+          return [
+            ok({
+              recording: true,
+              path: "/tmp/x.events",
+              size: 100,
+              current: decisions,
+              first: decisions ? 1 : 0,
+              last: decisions,
+              from: decisions ? 1 : 0,
+              to: decisions,
+              gaps: [],
+              stackAtStart: [{ id: "S1", depth: 1 }],
+              records,
+            }),
+          ];
+        }
+        case "soar/setBreakpoints": {
+          const list = (args.breakpoints as Record<string, unknown>[]).map((b, i) => ({ ...b, id: i + 1, hits: 0 }));
+          breakpoints = list;
+          return [ok({ breakpoints: list })];
+        }
+        case "soar/breakpoints":
+          return [ok({ breakpoints })];
         default:
           return [ok()];
       }
@@ -412,5 +446,42 @@ describe("App", () => {
     fireEvent.click(history.querySelector("rect.bar")!);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Rule view" })).toBeNull());
     expect(screen.getByRole("tab", { name: "Run" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows the timeline, looks back at an earlier decision and adds a breakpoint", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 1");
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 2");
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 3");
+    const timeline = screen.getByRole("region", { name: "Decision timeline" });
+    await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(3));
+    expect(timeline.querySelector(".output-mark")).not.toBeNull();
+    expect(timeline.querySelector(".hit-mark")).not.toBeNull();
+
+    // Click the first column: look back at decision 1.
+    const svg = timeline.querySelector("svg")!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 100, width: 800, height: 100, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(svg, { clientX: 70 });
+    await screen.findByText(/Looking back at decision 1\./);
+    await waitFor(() =>
+      expect(core.requests.some((r) => r.command === "soar/state" && (r.arguments as { decision?: number }).decision === 1)).toBe(true),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "1 ▶" }));
+    await screen.findByText(/Looking back at decision 2\./);
+    fireEvent.click(screen.getByRole("button", { name: "Return to now" }));
+    await waitFor(() => expect(screen.queryByText(/Looking back/)).toBeNull());
+
+    // Add an operator breakpoint; it is sent to the core and saved.
+    const panel = screen.getByRole("region", { name: "Breakpoints" });
+    fireEvent.click(within(panel).getByRole("button", { name: "+ Add" }));
+    fireEvent.change(within(panel).getByLabelText(/operator name/), { target: { value: "go-to" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Add" }));
+    await within(panel).findByText("go-to");
+    const sent = core.requests.filter((r) => r.command === "soar/setBreakpoints").pop()!;
+    expect((sent.arguments as { breakpoints: { name: string }[] }).breakpoints[0]?.name).toBe("go-to");
+    expect(localStorage.getItem("soar-debugger.breakpoints")).toContain("go-to");
   });
 });

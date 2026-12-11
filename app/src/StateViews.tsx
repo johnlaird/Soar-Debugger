@@ -107,12 +107,15 @@ export function TaskPanel({
   client,
   threadId,
   index,
+  decision,
   selection,
   onSelect,
 }: {
   client: CoreClient;
   threadId: number;
   index: WmIndex | null;
+  /** An earlier decision to show, when looking back. */
+  decision?: number;
   selection: Selection;
   onSelect: Select;
 }) {
@@ -125,13 +128,16 @@ export function TaskPanel({
     if (!index) return;
     let cancelled = false;
     client
-      .request<{ sections: TaskSection[] }>("soar/taskPanel", { threadId })
+      .request<{ sections: TaskSection[] }>(
+        "soar/taskPanel",
+        decision === undefined ? { threadId } : { threadId, decision },
+      )
       .then((r) => !cancelled && (setSections(r.sections), setError(null)))
       .catch((e: unknown) => !cancelled && setError(String(e)));
     return () => {
       cancelled = true;
     };
-  }, [client, threadId, index, configVersion]);
+  }, [client, threadId, index, configVersion, decision]);
 
   const load = (p: string | null) => {
     client
@@ -272,8 +278,11 @@ function WorkingMemory({
   const [support, setSupport] = useState<Map<string, WmeSupport>>(new Map());
 
   // Support of the root's WMEs: which rule made each, o- or i-support.
+  const pastView = index.view.lookingBack === true;
   useEffect(() => {
     let cancelled = false;
+    // The kernel knows support only for working memory as it is now.
+    if (pastView) return;
     client
       .request<{ support: WmeSupport[] }>("soar/wmeSupport", { threadId, id: root })
       .then((r) => {
@@ -284,7 +293,7 @@ function WorkingMemory({
     return () => {
       cancelled = true;
     };
-  }, [client, threadId, root, index]);
+  }, [client, threadId, root, index, pastView]);
 
   // Pattern hits follow working memory as it changes.
   const pattern = useMemo(() => (hits === null ? null : parsePattern(patternText)), [hits, patternText]);
@@ -390,7 +399,7 @@ function WorkingMemory({
           hitTags={hitTags}
           selected={selection.id}
           onSelect={onSelect}
-          support={support}
+          support={pastView ? undefined : support}
           onRule={onRule}
         />
       )}
@@ -607,8 +616,10 @@ function Preferences({
   const goal = index.view.stack.find((s) => s.id === state);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const pastView = index.view.lookingBack === true;
   useEffect(() => {
     let cancelled = false;
+    if (pastView) return;
     client
       .request<{ candidates: Candidate[] }>("soar/preferences", { threadId, state })
       .then((r) => !cancelled && (setCandidates(r.candidates), setError(null)))
@@ -616,7 +627,7 @@ function Preferences({
     return () => {
       cancelled = true;
     };
-  }, [client, threadId, state, index]);
+  }, [client, threadId, state, index, pastView]);
 
   return (
     <div className="prefs">
@@ -634,8 +645,13 @@ function Preferences({
           <span className="impasse"> · {index.view.stack.find((s) => s.depth === (goal?.depth ?? 0) + 1)!.impasse}</span>
         )}
       </p>
-      {error && <p className="error">{error}</p>}
-      {candidates.length === 0 && !error && <p className="muted">No operator preferences.</p>}
+      {pastView && (
+        <p className="muted">
+          Preferences are read from the kernel, so they show only for the decision the agent is at now.
+        </p>
+      )}
+      {error && !pastView && <p className="error">{error}</p>}
+      {candidates.length === 0 && !error && !pastView && <p className="muted">No operator preferences.</p>}
       <table>
         <thead>
           <tr>
@@ -645,7 +661,7 @@ function Preferences({
           </tr>
         </thead>
         <tbody>
-          {candidates.map((c) => (
+          {(pastView ? [] : candidates).map((c) => (
             <tr key={c.id} className={goal?.operator?.id === c.id ? "chosen" : undefined}>
               <td>
                 <IdLink id={c.id} selected={selection.id} onSelect={onSelect} /> {c.name}

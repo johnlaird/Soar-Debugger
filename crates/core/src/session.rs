@@ -34,6 +34,13 @@
 //! `soar/ruleEdit`, `soar/ruleBreak` and `soar/openInEditor`; see
 //! [`rule_requests`].
 //!
+//! Time (stage 4): `soar/history`, `soar/setRecording`,
+//! `soar/setBreakpoints`, `soar/breakpoints` and `soar/rerunTo`, and a
+//! `decision` argument to `soar/state` and `soar/taskPanel` for looking
+//! back; see [`history_requests`]. While the history is recorded the kernel
+//! traces decisions, firings and WME changes whatever the user's watch
+//! level; the visible trace keeps only what that level shows.
+//!
 //! Events: `initialized`, `continued`, `stopped` (with `soar.decisions` per
 //! thread), `thread`, `output`, `terminated`, and `soar/traceChanged`
 //! (sent at most every 50 ms per agent while its trace grows).
@@ -41,9 +48,11 @@
 //! Requests that run the kernel answer at once and run on a thread of their
 //! own, so `pause` and other requests are served while the kernel runs.
 
+mod history_requests;
 mod rule_requests;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -55,6 +64,8 @@ use crate::VERSION;
 use crate::adapter::{
     AdapterError, CommandOutput, FakeKernel, KernelAdapter, KernelEvent, RunRequest, RunUnit,
 };
+use crate::breakpoints::{Breakpoints, Hit};
+use crate::history::{self, History, TraceSettings};
 use crate::launch::LaunchedKernel;
 use crate::protocol::{Event, Message, Request, Response};
 use crate::sml::{DEFAULT_PORT, SmlAdapter};
@@ -152,6 +163,14 @@ struct AgentThread {
     /// earlier decision), which change marks are measured from.
     snapshot: Option<Snapshot>,
     previous: Option<Snapshot>,
+    /// The decision history (stage 4).
+    history: History,
+    /// The trace settings the user chose, which decide what the visible
+    /// trace shows; `None` until read from the kernel.
+    user_trace: Option<TraceSettings>,
+    /// Set when a command may have changed working memory since the last
+    /// keyframe, so one is taken before the next run.
+    wm_dirty: bool,
 }
 
 impl AgentThread {
@@ -190,6 +209,14 @@ struct State {
     rule_files: HashMap<String, String>,
     /// Rules found in source files, by path.
     scanned: HashMap<String, rule_requests::ScannedFile>,
+    /// Whether the decision history is recorded (on unless turned off).
+    not_recording: bool,
+    /// Where history files go; empty for the default.
+    history_dir: PathBuf,
+    breakpoints: Breakpoints,
+    /// Hits since the run started, and whether a stop was asked for.
+    hits: Vec<Hit>,
+    stopping: bool,
 }
 
 impl State {
@@ -198,6 +225,7 @@ impl State {
             return &mut self.threads[i];
         }
         self.next_thread_id += 1;
+        let history_dir = self.history_dir();
         self.threads.push(AgentThread {
             id: self.next_thread_id,
             name: name.to_owned(),
@@ -206,12 +234,32 @@ impl State {
             view_cache: None,
             snapshot: None,
             previous: None,
+            history: History::new(&history_dir, name),
+            user_trace: None,
+            wm_dirty: false,
         });
         self.threads.last_mut().expect("just pushed")
     }
 
     fn thread(&mut self, id: i64) -> Option<&mut AgentThread> {
         self.threads.iter_mut().find(|t| t.id == id)
+    }
+
+    fn history_dir(&self) -> PathBuf {
+        if self.history_dir.as_os_str().is_empty() {
+            History::default_dir()
+        } else {
+            self.history_dir.clone()
+        }
+    }
+
+    fn recording(&self) -> bool {
+        !self.not_recording
+    }
+
+    /// Whether the kernel must trace more than the user asked for.
+    fn needs_kernel_trace(&self) -> bool {
+        self.recording() || self.breakpoints.any_enabled()
     }
 }
 
@@ -609,6 +657,10 @@ impl Session {
             }
             "soar/state" => {
                 let (id, agent) = self.agent_arg(req)?;
+                if let Some(d) = args.get("decision").and_then(Value::as_u64) {
+                    return self.state_at(id, d);
+                }
+                let per_decision = args.get("marks").and_then(Value::as_str) == Some("decision");
                 let refresh = args
                     .get("refresh")
                     .and_then(Value::as_bool)
@@ -625,10 +677,12 @@ impl Session {
                 }
                 let mut state = self.shared.state.lock().unwrap();
                 let thread = state.thread(id).ok_or("the agent is gone")?;
-                let view = WmView::new(
-                    thread.snapshot.as_ref().ok_or("no working memory read")?,
-                    thread.previous.as_ref(),
-                );
+                let snapshot = thread.snapshot.as_ref().ok_or("no working memory read")?;
+                if per_decision {
+                    let snapshot = snapshot.clone();
+                    return history_requests::view_with_decision_marks(thread, snapshot);
+                }
+                let view = WmView::new(snapshot, thread.previous.as_ref());
                 Ok(serde_json::to_value(view).map_err(|e| e.to_string())?)
             }
             "soar/preferences" => {
@@ -683,6 +737,9 @@ impl Session {
             }
             "soar/taskPanel" => {
                 let (id, agent) = self.agent_arg(req)?;
+                if let Some(d) = args.get("decision").and_then(Value::as_u64) {
+                    return self.task_panel_at(id, d);
+                }
                 let have = {
                     let mut state = self.shared.state.lock().unwrap();
                     state.watch_state = true;
@@ -830,6 +887,7 @@ impl Session {
             }
             other => self
                 .rule_request(req)
+                .or_else(|| self.history_request(req))
                 .unwrap_or_else(|| Err(format!("unsupported request: {other}"))),
         }
     }
@@ -862,6 +920,9 @@ impl Session {
         if let Some(old) = old {
             old.disconnect();
         }
+        for agent in &agents {
+            self.shared.start_recording(agent);
+        }
         let state = self.shared.state.lock().unwrap();
         let threads: Vec<Value> = state
             .threads
@@ -893,7 +954,48 @@ impl Session {
         } else {
             None
         };
+        let first = command.split_whitespace().next().unwrap_or("");
+        let is_run = matches!(first, "run" | "step" | "d" | "e");
+        let touches_trace = history::changes_trace_settings(command) || first == "source";
+        let (recording, wm_dirty, user_trace) = {
+            let mut state = self.shared.state.lock().unwrap();
+            let recording = state.recording();
+            let thread = state.thread_by_name(agent);
+            (recording, thread.wm_dirty, thread.user_trace)
+        };
+        if is_run && recording && wm_dirty {
+            // Working memory may have changed since the last keyframe.
+            let _ = self.shared.refresh_state(agent);
+        }
+        if touches_trace && let Some(user) = user_trace {
+            // Back to the user's own settings, so the command changes those.
+            let _ = adapter.execute(agent, &user.command());
+        }
         let result = adapter.execute(agent, command);
+        if touches_trace {
+            let _ = self.shared.read_trace_settings(agent);
+        }
+        if history::resets_agent(command) {
+            {
+                let mut state = self.shared.state.lock().unwrap();
+                let dir = state.history_dir();
+                state.breakpoints.reset();
+                let thread = state.thread_by_name(agent);
+                thread.history = History::new(&dir, agent);
+                thread.snapshot = None;
+                thread.previous = None;
+            }
+            if recording {
+                let _ = self.shared.refresh_state(agent);
+            }
+        } else if !is_run && !history::is_read_only(command) {
+            self.shared
+                .state
+                .lock()
+                .unwrap()
+                .thread_by_name(agent)
+                .wm_dirty = true;
+        }
         if record {
             let item = match &result {
                 Ok(out) => {
@@ -1069,13 +1171,48 @@ impl Shared {
         (self.sink)(self.event(event, body));
     }
 
-    fn push_trace(&self, agent: &str, items: Vec<TraceItem>) {
+    /// Adds kernel trace to the history and, as far as the user's trace
+    /// settings show it, to the visible trace; tests breakpoints, and stops
+    /// the kernel when one is hit.
+    fn push_trace(self: &Arc<Self>, agent: &str, items: Vec<TraceItem>) {
         let mut state = self.state.lock().unwrap();
-        let thread = state.thread_by_name(agent);
+        let state = &mut *state;
+        state.thread_by_name(agent);
+        let Some(thread) = state.threads.iter_mut().find(|t| t.name == agent) else {
+            return;
+        };
+        let mut new_hits = Vec::new();
         for item in items {
-            thread.trace.push(item);
+            let observed = thread.history.observe(&item, thread.trace.len());
+            if state.breakpoints.any_enabled() && !observed.is_empty() {
+                let hits = state.breakpoints.check(thread.history.current(), &observed);
+                for hit in &hits {
+                    thread.history.mark_hit(hit.id);
+                }
+                new_hits.extend(hits);
+            }
+            if thread.user_trace.is_none_or(|u| u.shows(item.kind())) {
+                thread.trace.push(item);
+            }
         }
         thread.dirty = true;
+        if new_hits.is_empty() {
+            return;
+        }
+        state.hits.extend(new_hits);
+        if state.stopping {
+            return;
+        }
+        state.stopping = true;
+        state.stop_reason = "breakpoint";
+        let Some(adapter) = state.adapter.clone() else {
+            return;
+        };
+        // The adapter's thread must not wait on the kernel.
+        let agent = agent.to_owned();
+        std::thread::spawn(move || {
+            let _ = adapter.stop(&agent);
+        });
     }
 
     fn flush_trace_events(&self) {
@@ -1106,6 +1243,8 @@ impl Shared {
                 let first = {
                     let mut state = shared.state.lock().unwrap();
                     state.running = true;
+                    state.stopping = false;
+                    state.hits.clear();
                     state.threads.first().map_or(1, |t| t.id)
                 };
                 shared.send_event(
@@ -1121,6 +1260,9 @@ impl Shared {
             }
             KernelEvent::AgentCreated(name) => {
                 let id = shared.state.lock().unwrap().thread_by_name(&name).id;
+                let s = shared.clone();
+                let agent = name.clone();
+                std::thread::spawn(move || s.start_recording(&agent));
                 shared.send_event("thread", json!({ "reason": "started", "threadId": id }));
             }
             KernelEvent::AgentDestroyed(name) => {
@@ -1173,6 +1315,7 @@ impl Shared {
         }
         let decision = adapter.decision_count(agent)?;
         let mut state = self.state.lock().unwrap();
+        let recording = state.recording();
         let thread = state.thread_by_name(agent);
         for goal in &mut stack {
             if let Some((index, d)) = thread.trace.state_start(&goal.id) {
@@ -1185,12 +1328,82 @@ impl Shared {
             wmes: parse_wmes(&wm_out.text),
             stack,
         };
+        if recording {
+            thread.history.keyframe(&snapshot);
+            thread.wm_dirty = false;
+        }
         if let Some(old) = thread.snapshot.replace(snapshot)
             && old.decision != decision
         {
             thread.previous = Some(old);
         }
         Ok(())
+    }
+
+    /// Reads the user's trace settings from the kernel (which must hold
+    /// only the user's settings), then adds what recording and breakpoints
+    /// need.
+    fn read_trace_settings(&self, agent: &str) -> Result<(), AdapterError> {
+        let adapter = self
+            .state
+            .lock()
+            .unwrap()
+            .adapter
+            .clone()
+            .ok_or_else(|| AdapterError::Disconnected("not attached".to_owned()))?;
+        let out = adapter.execute(agent, "trace")?;
+        let user = TraceSettings::parse(&out.text);
+        let needs = {
+            let mut state = self.state.lock().unwrap();
+            let needs = state.needs_kernel_trace();
+            state.thread_by_name(agent).user_trace = user;
+            needs
+        };
+        if let Some(user) = user
+            && needs
+        {
+            adapter.execute(agent, &user.with(TraceSettings::RECORDING).command())?;
+        }
+        Ok(())
+    }
+
+    /// Sets the kernel's trace settings for every agent from the user's,
+    /// plus what recording and breakpoints need.
+    fn apply_trace_settings(&self) {
+        let (adapter, needs, agents) = {
+            let state = self.state.lock().unwrap();
+            let agents: Vec<(String, Option<TraceSettings>)> = state
+                .threads
+                .iter()
+                .map(|t| (t.name.clone(), t.user_trace))
+                .collect();
+            (state.adapter.clone(), state.needs_kernel_trace(), agents)
+        };
+        let Some(adapter) = adapter else { return };
+        for (agent, user) in agents {
+            if let Some(user) = user {
+                let settings = if needs {
+                    user.with(TraceSettings::RECORDING)
+                } else {
+                    user
+                };
+                let _ = adapter.execute(&agent, &settings.command());
+            }
+        }
+    }
+
+    /// Reads an agent's trace settings and, when recording, takes the
+    /// history's first keyframe.
+    fn start_recording(&self, agent: &str) {
+        if let Err(e) = self.read_trace_settings(agent) {
+            self.send_event(
+                "output",
+                json!({ "category": "stderr", "output": format!("Could not read the trace settings: {e}\n") }),
+            );
+        }
+        if self.state.lock().unwrap().recording() {
+            let _ = self.refresh_state(agent);
+        }
     }
 
     /// Sends `stopped` with each agent's decision count, after reading
@@ -1219,7 +1432,11 @@ impl Shared {
                 .unwrap_or(*from_trace);
             decisions.insert(id.to_string(), json!(n));
         }
-        if self.state.lock().unwrap().watch_state {
+        let read_state = {
+            let state = self.state.lock().unwrap();
+            state.watch_state || state.recording()
+        };
+        if read_state {
             for (_, name, _) in &agents {
                 if let Err(e) = self.refresh_state(name) {
                     self.send_event(
@@ -1231,15 +1448,20 @@ impl Shared {
         }
         self.flush_trace_events();
         let first = agents.first().map_or(1, |a| a.0);
-        self.send_event(
-            "stopped",
-            json!({
-                "reason": reason,
-                "threadId": first,
-                "allThreadsStopped": true,
-                "soar": { "decisions": decisions },
-            }),
-        );
+        let hits = std::mem::take(&mut self.state.lock().unwrap().hits);
+        let mut body = json!({
+            "reason": reason,
+            "threadId": first,
+            "allThreadsStopped": true,
+            "soar": { "decisions": decisions },
+        });
+        if !hits.is_empty() {
+            body["reason"] = json!("breakpoint");
+            body["hitBreakpointIds"] = json!(hits.iter().map(|h| h.id).collect::<Vec<_>>());
+            body["description"] = json!(hits[0].description);
+            body["soar"]["hits"] = json!(hits);
+        }
+        self.send_event("stopped", body);
     }
 }
 
@@ -1513,9 +1735,9 @@ mod tests {
         // filtering to decisions leaves just the three.
         let view = json!({"fold": {"decisions": true}});
         let t = h.ok("soar/trace", json!({"view": view}));
-        // watch 3 and its output, the run command, the first propose phase
+        // watch 3, the run command, the first propose phase
         // and its firing, three decisions, the run's summary.
-        assert_eq!(t["total"], 9);
+        assert_eq!(t["total"], 8);
         let view = json!({"kinds": ["decision"]});
         let t = h.ok("soar/trace", json!({"view": view, "start": 0, "count": 10}));
         assert_eq!(t["total"], 3);
@@ -1679,6 +1901,80 @@ mod tests {
             json!({"name": "fake*apply*wait", "enable": true}),
         );
         assert_eq!(brk["breakpoint"], true);
+    }
+
+    #[test]
+    fn history_looks_back_and_breakpoints_stop() {
+        let mut h = Harness::new();
+        h.ok("soar/run", json!({"unit": "decision", "count": 5}));
+        h.wait_event("stopped");
+        // Only the decisions show, though WME changes were recorded.
+        let t = h.ok("soar/trace", json!({"view": {"kinds": ["wmeAdd"]}}));
+        assert_eq!(t["total"], 0);
+        let hist = h.ok("soar/history", json!({}));
+        assert_eq!(hist["recording"], true);
+        assert_eq!(hist["first"], 1);
+        assert_eq!(hist["last"], 5);
+        assert_eq!(hist["gaps"], json!([]), "{hist}");
+        let records = hist["records"].as_array().unwrap();
+        assert_eq!(records.len(), 5);
+        assert_eq!(records[2]["lines"][0]["name"], "wait");
+        assert_eq!(records[2]["changes"], 6);
+
+        // Decision 2 as it was: O2 selected, its WMEs the ones added.
+        let s = h.ok("soar/state", json!({"decision": 2}));
+        assert_eq!(s["lookingBack"], true);
+        assert_eq!(s["stack"][0]["operator"]["id"], "O2");
+        let wmes = s["wmes"].as_array().unwrap();
+        assert!(wmes.iter().any(|w| w["id"] == "O2" && w["attr"] == "name"));
+        assert!(!wmes.iter().any(|w| w["id"] == "O3"));
+        assert_eq!(s["added"].as_array().unwrap().len(), 3);
+        assert_eq!(s["removed"][1]["value"], "O1");
+        let now = h.ok("soar/state", json!({"marks": "decision"}));
+        assert_eq!(now["since"], 4);
+        assert_eq!(now["removed"].as_array().unwrap().len(), 3);
+        let panel = h.ok("soar/taskPanel", json!({"decision": 2}));
+        assert!(panel["sections"].is_array());
+
+        // A breakpoint at decision 8 stops a run there.
+        let set = h.ok(
+            "soar/setBreakpoints",
+            json!({"breakpoints": [{"kind": "decision", "decision": 8}, {"kind": "operator", "name": "nothing"}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["id"], 1);
+        h.ok("continue", json!({}));
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["reason"], "breakpoint", "{stopped}");
+        assert_eq!(stopped["hitBreakpointIds"], json!([1]));
+        assert_eq!(stopped["description"], "Decision 8");
+        let d = stopped["soar"]["decisions"]["1"].as_u64().unwrap();
+        assert!((8..=20).contains(&d), "stopped at {d}");
+        let hist = h.ok("soar/history", json!({"from": 8, "to": 8}));
+        assert_eq!(hist["records"][0]["hits"], json!([1]));
+        let list = h.ok("soar/breakpoints", json!({}));
+        assert_eq!(list["breakpoints"][0]["hits"], 1);
+
+        // init-soar starts a new history.
+        h.ok("soar/setBreakpoints", json!({"breakpoints": []}));
+        h.ok("evaluate", json!({"expression": "init-soar"}));
+        let hist = h.ok("soar/history", json!({}));
+        assert_eq!(hist["records"].as_array().unwrap().len(), 0);
+        h.ok("soar/rerunTo", json!({"decision": 3}));
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["soar"]["decisions"]["1"], 3);
+        let s = h.ok("soar/state", json!({"decision": 3}));
+        assert_eq!(s["stack"][0]["operator"]["id"], "O3");
+
+        // Without recording, the kernel traces only what the user asked.
+        h.ok("soar/setRecording", json!({"recording": false}));
+        let out = h.ok(
+            "evaluate",
+            json!({"expression": "trace", "context": "watch"}),
+        );
+        assert!(
+            out["result"].as_str().unwrap().contains("off   -w, --wmes"),
+            "{out}"
+        );
     }
 
     #[test]
