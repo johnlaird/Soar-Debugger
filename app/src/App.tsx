@@ -10,6 +10,8 @@ import {
   type Transport,
 } from "./protocol";
 import { isStopCommand } from "./soarText";
+import { GoalStack, Inspector, TaskPanel } from "./StateViews";
+import { WmIndex, type Selection, type WmView } from "./state";
 
 interface Connected {
   kernel: string;
@@ -34,6 +36,12 @@ export function App({ transport }: { transport: Transport }) {
   const [queued, setQueued] = useState(0);
   const [runCount, setRunCount] = useState("10");
   const [newAgent, setNewAgent] = useState<string | null>(null);
+  // Stage 2: working memory of the current agent and the shared selection.
+  const [wm, setWm] = useState<WmIndex | null>(null);
+  const [stateTick, setStateTick] = useState({ n: 0, refresh: false });
+  const [selection, setSelection] = useState<Selection>({});
+  const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
+  const bumpState = useCallback((refresh: boolean) => setStateTick((t) => ({ n: t.n + 1, refresh })), []);
 
   const bump = useCallback((threadId?: number) => {
     setVersions((v) => {
@@ -58,9 +66,11 @@ export function App({ transport }: { transport: Transport }) {
           setNotice(String(e));
         }
         bump(threadId);
+        // A command may change working memory (init-soar, add-wme, ...).
+        bumpState(true);
       });
     },
-    [client, bump],
+    [client, bump, bumpState],
   );
 
   // Commands typed during a run go out at the next stop.
@@ -97,6 +107,7 @@ export function App({ transport }: { transport: Transport }) {
           const soar = body.soar as { decisions?: Record<string, number> } | undefined;
           if (soar?.decisions) setDecisions(soar.decisions);
           bump();
+          bumpState(false);
           break;
         }
         case "thread":
@@ -113,7 +124,7 @@ export function App({ transport }: { transport: Transport }) {
           break;
       }
     });
-  }, [client, bump, refreshThreads, flushQueue]);
+  }, [client, bump, bumpState, refreshThreads, flushQueue]);
 
   useEffect(() => client.listen(), [client]);
 
@@ -137,6 +148,28 @@ export function App({ transport }: { transport: Transport }) {
       cancelled = true;
     };
   }, [client, refreshThreads]);
+
+  // Read working memory when the agent stops or a command may have changed it.
+  const attached = connected !== null;
+  useEffect(() => {
+    if (!attached || current === null || running) return;
+    let cancelled = false;
+    client
+      .request<WmView>("soar/state", { threadId: current, refresh: stateTick.refresh })
+      .then((v) => !cancelled && setWm(new WmIndex(v)))
+      .catch(() => !cancelled && setWm(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [client, attached, current, running, stateTick]);
+
+  // A new agent tab starts with nothing selected.
+  const [selectionAgent, setSelectionAgent] = useState(current);
+  if (selectionAgent !== current) {
+    setSelectionAgent(current);
+    setSelection({});
+    setWm(null);
+  }
 
   const connect = async ({ command, args }: ConnectRequest) => {
     setConnecting(true);
@@ -313,8 +346,15 @@ export function App({ transport }: { transport: Transport }) {
       </header>
 
       <aside className="left">
-        <Placeholder title="Goal stack" stage={2} />
-        <Placeholder title="Task panel" stage={2} />
+        <GoalStack
+          index={wm}
+          selection={selection}
+          onSelect={setSelection}
+          onLocate={(index) => setLocate((l) => ({ index, n: (l?.n ?? 0) + 1 }))}
+        />
+        {current !== null && (
+          <TaskPanel client={client} threadId={current} index={wm} selection={selection} onSelect={setSelection} />
+        )}
       </aside>
 
       <main className="center">
@@ -327,6 +367,9 @@ export function App({ transport }: { transport: Transport }) {
               version={versions[current] ?? 0}
               onCommand={runCommand}
               onNotice={setNotice}
+              onSelectId={(id) => setSelection({ id })}
+              selectedId={selection.id}
+              locate={locate}
             />
             <Prompt
               agent={agent.name}
@@ -350,7 +393,16 @@ export function App({ transport }: { transport: Transport }) {
       </main>
 
       <aside className="right">
-        <Placeholder title="Inspector" stage={2} />
+        {current !== null && (
+          <Inspector
+            client={client}
+            threadId={current}
+            index={wm}
+            selection={selection}
+            onSelect={setSelection}
+            onRule={(rule) => runCommand(`print ${rule}`)}
+          />
+        )}
       </aside>
 
       <footer className="timeline">

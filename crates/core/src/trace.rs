@@ -305,6 +305,15 @@ impl TraceStore {
         self.decision
     }
 
+    /// The latest trace line that created state `id`: its index and decision.
+    pub fn state_start(&self, id: &str) -> Option<(u64, u64)> {
+        self.records
+            .iter()
+            .rev()
+            .find(|r| r.kind == TraceKind::State && r.state.as_deref() == Some(id))
+            .map(|r| (r.index, r.decision))
+    }
+
     fn rec(&self, index: u64) -> &TraceRecord {
         &self.records[index as usize]
     }

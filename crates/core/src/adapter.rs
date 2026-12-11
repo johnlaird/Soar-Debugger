@@ -303,6 +303,26 @@ fn fake_decision_items(decision: u64, watch: u32) -> Vec<TraceItem> {
     items
 }
 
+/// The fake agent's working memory after `decision` decisions: a top state
+/// with io links, and the selected `wait` operator.
+fn fake_wm(decision: u64) -> String {
+    let mut out = String::from(
+        "(1: S1 ^io I1)\n(2: S1 ^superstate nil)\n(3: S1 ^type state)\n  (4: I1 ^input-link I2)\n  (5: I1 ^output-link I3)\n",
+    );
+    if decision > 0 {
+        let t = 100 + 3 * decision;
+        out.insert_str(
+            0,
+            &format!(
+                "({t}: S1 ^operator O{decision} +)\n({}: S1 ^operator O{decision})\n",
+                t + 1
+            ),
+        );
+        out.push_str(&format!("  ({}: O{decision} ^name wait)\n", t + 2));
+    }
+    out
+}
+
 impl KernelAdapter for FakeKernel {
     fn kernel_info(&self) -> KernelInfo {
         KernelInfo {
@@ -356,6 +376,31 @@ impl KernelAdapter for FakeKernel {
             ["print", "--all", "--name"] => Ok(CommandOutput::ok(
                 "fake*propose*wait \nfake*apply*wait \n".to_owned(),
             )),
+            ["print", "--stack"] => {
+                let d = self.state.lock().unwrap().decisions[agent];
+                let mut out = String::from("      : ==>S: S1 \n");
+                if d > 0 {
+                    out.push_str(&format!("      :    O: O{d} (wait)\n"));
+                }
+                Ok(CommandOutput::ok(out))
+            }
+            ["print", "--internal", ..] => {
+                let d = self.state.lock().unwrap().decisions[agent];
+                Ok(CommandOutput::ok(fake_wm(d)))
+            }
+            ["preferences", "S1", "operator", ..] => {
+                let d = self.state.lock().unwrap().decisions[agent];
+                let mut out = String::from("\nPreferences for S1 ^operator:\n\n");
+                if d > 0 {
+                    out.push_str(&format!(
+                        "acceptables:\n  O{d} (wait) +  :I \n    From fake*propose*wait\n\n"
+                    ));
+                }
+                Ok(CommandOutput::ok(out))
+            }
+            ["preferences", id, attr, ..] => Ok(CommandOutput::ok(format!(
+                "\nPreferences for {id} ^{attr}:\n\nacceptables:\n  This is probably an io- or arch-wme and does not have preferences\n"
+            ))),
             ["source", file] => Ok(CommandOutput::error(format!(
                 "Could not open file\n\t{file}:1\nError while sourcing file"
             ))),

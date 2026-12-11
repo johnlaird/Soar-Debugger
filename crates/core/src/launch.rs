@@ -50,8 +50,13 @@ impl LaunchedKernel {
                     "{soar_path} exited at startup"
                 )));
             }
-            // A probe connection is harmless: the kernel drops it when it closes.
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            // A probe connection is harmless: the kernel drops it when it
+            // closes. The port is in the ephemeral range, so before the
+            // kernel listens a probe can connect to itself (TCP simultaneous
+            // open, local address = peer address); that is not the kernel.
+            if let Ok(probe) = TcpStream::connect(("127.0.0.1", port))
+                && probe.local_addr().ok() != probe.peer_addr().ok()
+            {
                 return Ok(launched);
             }
             if Instant::now() > deadline {
