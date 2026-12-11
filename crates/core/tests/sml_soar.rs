@@ -506,3 +506,100 @@ fn recorded_run_speed() {
     }
     c.ok("disconnect", json!({}));
 }
+
+#[test]
+fn memories_and_learning_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agents/memories.soar");
+    let mut c = Client::new();
+    c.ok("initialize", json!({"adapterID": "soar"}));
+    c.ok("launch", json!({"soarPath": soar, "source": agent}));
+
+    let m = c.ok("soar/modules", json!({}));
+    for module in ["smem", "epmem", "rl", "chunking"] {
+        assert_eq!(m[module]["available"], true, "{module}: {m}");
+        assert_eq!(m[module]["enabled"], true, "{module}: {m}");
+    }
+    assert_eq!(m["chunking"]["mode"], "always");
+    assert_eq!(m["chunking"]["explainAll"], false);
+    c.ok("soar/setExplainAll", json!({"enabled": true}));
+    // Start sampling RL values.
+    let rl = c.ok("soar/rl", json!({}));
+    assert_eq!(rl["values"].as_array().unwrap().len(), 2, "{rl}");
+
+    let all = c.ok("soar/smem", json!({}));
+    assert_eq!(all["total"], 2, "{all}");
+    let found = c.ok("soar/smem", json!({"query": "(<a> ^name alpha)"}));
+    let alpha = &found["nodes"][0];
+    assert!(alpha["id"].as_str().unwrap().starts_with('@'), "{found}");
+    let one = c.ok("soar/smem", json!({"lti": alpha["id"]}));
+    assert!(!one["nodes"].as_array().unwrap().is_empty(), "{one}");
+
+    c.ok("soar/run", json!({"unit": "decision", "count": 4}));
+    c.wait_event("stopped", Duration::from_secs(20));
+    c.ok("soar/run", json!({"unit": "forever"}));
+    c.wait_event("stopped", Duration::from_secs(20));
+
+    // The retrieval shows on the timeline and in the links.
+    let h = c.ok("soar/history", json!({}));
+    let events: Vec<String> = h["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["memory"].as_array().cloned().unwrap_or_default())
+        .map(|e| e.as_str().unwrap().to_owned())
+        .collect();
+    assert!(events.contains(&"smem query".to_owned()), "{events:?}");
+    assert!(events.contains(&"smem success".to_owned()), "{events:?}");
+    let smem = c.ok("soar/smem", json!({}));
+    assert!(
+        !smem["links"][0]["result"].as_array().unwrap().is_empty(),
+        "{smem}"
+    );
+
+    let ep = c.ok("soar/epmem", json!({"episode": 1}));
+    assert!(ep["episodes"].as_u64().unwrap() >= 5, "{ep}");
+    assert!(!ep["nodes"].as_array().unwrap().is_empty(), "{ep}");
+    assert!(c.request("soar/epmem", json!({"episode": 100000})).is_err());
+
+    let rl = c.ok("soar/rl", json!({}));
+    let updates: u64 = rl["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["updates"].as_u64().unwrap())
+        .sum();
+    assert!(updates >= 7, "{rl}");
+    assert!(rl["series"].as_array().unwrap().len() >= 2, "{rl}");
+
+    let chunks = c.ok("soar/chunks", json!({}));
+    let name = chunks["learned"][0].as_str().unwrap().to_owned();
+    assert!(name.starts_with("chunk*tie*prefer-a"), "{chunks}");
+    assert_eq!(chunks["explained"][0], name.as_str());
+    let ex = c.ok("soar/explain", json!({"name": name}));
+    assert_eq!(ex["explained"], true);
+    assert!(ex["rule"].as_str().unwrap().contains(":chunk"), "{ex}");
+    let titles: Vec<&str> = ex["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.contains(&"Formation"), "{titles:?}");
+    assert!(
+        ex["sections"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("tie*prefer-a")
+    );
+
+    let s = c.ok("soar/stats", json!({}));
+    assert_eq!(s["outcome"], "halted", "{s}");
+    assert!(s["stats"]["decisions"].as_u64().unwrap() >= 9, "{s}");
+    assert!(s["stats"]["firings"].as_u64().unwrap() > 20, "{s}");
+    assert_eq!(s["chunksLearned"], 1);
+    c.ok("disconnect", json!({}));
+}

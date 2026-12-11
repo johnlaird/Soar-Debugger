@@ -10,6 +10,7 @@ import {
   type Transport,
 } from "./protocol";
 import { isStopCommand } from "./soarText";
+import { MemoriesView } from "./MemoriesView";
 import { RulesView } from "./RulesView";
 import { GoalStack, Inspector, TaskPanel } from "./StateViews";
 import { WmIndex, type Selection, type WmView } from "./state";
@@ -24,7 +25,8 @@ interface Connected {
 // The main window's five regions, from docs/design (Figure 1): the toolbar,
 // the trace and interaction window (stage 1), the goal stack, task panel
 // and inspector (stage 2), and the decision timeline with breakpoints
-// (stage 4). The rules layout (stage 3) replaces them.
+// (stage 4). The rules layout (stage 3) and the memories layout (stage 5)
+// replace them.
 export function App({ transport }: { transport: Transport }) {
   const [coreVersion, setCoreVersion] = useState<string | null>(null);
   const [coreError, setCoreError] = useState<string | null>(null);
@@ -47,7 +49,7 @@ export function App({ transport }: { transport: Transport }) {
   const [selection, setSelection] = useState<Selection>({});
   const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
   // Stage 3: the rules layout, and a rule to open in it.
-  const [layout, setLayout] = useState<"debug" | "rules">("debug");
+  const [layout, setLayout] = useState<"debug" | "rules" | "memories">("debug");
   const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
   const showRule = useCallback((name: string) => {
     setOpenRule((o) => ({ name, n: (o?.n ?? 0) + 1 }));
@@ -311,6 +313,9 @@ export function App({ transport }: { transport: Transport }) {
           <button type="button" role="tab" aria-selected={layout === "rules"} onClick={() => setLayout("rules")}>
             Rules
           </button>
+          <button type="button" role="tab" aria-selected={layout === "memories"} onClick={() => setLayout("memories")}>
+            Memories
+          </button>
         </div>
         <nav className="agent-tabs" aria-label="Agents">
           {threads.map((t) => (
@@ -535,6 +540,17 @@ export function App({ transport }: { transport: Transport }) {
               }}
               onNotice={setNotice}
             />
+          ) : (
+            <p className="muted panel">The kernel has no agents.</p>
+          )}
+          {noticeBox}
+        </main>
+      )}
+
+      {layout === "memories" && (
+        <main className="rules-area">
+          {current !== null ? (
+            <MemoriesView key={current} client={client} threadId={current} version={stateTick.n} onNotice={setNotice} />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>
           )}

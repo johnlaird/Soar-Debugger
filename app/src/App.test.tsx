@@ -214,6 +214,8 @@ function fakeCore(): FakeCore {
             changes: 6,
             outputs: i === 1 ? ["move"] : undefined,
             hits: i === 1 ? [1] : undefined,
+            memory: i === 0 ? ["smem query"] : undefined,
+            wmSize: 10 + i,
           }));
           return [
             ok({
@@ -238,6 +240,56 @@ function fakeCore(): FakeCore {
         }
         case "soar/breakpoints":
           return [ok({ breakpoints })];
+        case "soar/modules":
+          return [
+            ok({
+              smem: { available: true, enabled: true },
+              epmem: { available: false },
+              rl: { available: true, enabled: true },
+              chunking: { available: true, enabled: false, mode: "never" },
+            }),
+          ];
+        case "soar/smem":
+          return [
+            ok({
+              command: "print @",
+              nodes: [
+                { id: "@2", wmes: [["name", "alpha"], ["next", "@1"]], activation: 1 },
+                { id: "@1", wmes: [["name", "beta"]] },
+              ],
+              total: 2,
+              messages: [],
+              links: [],
+            }),
+          ];
+        case "soar/rl":
+          return [
+            ok({
+              values: [{ rule: "rl*right", value: 0.5, updates: 3 }],
+              series: [
+                { decision: 1, values: [["rl*right", 0]] },
+                { decision: 3, values: [["rl*right", 0.5]] },
+              ],
+            }),
+          ];
+        case "soar/stats":
+          return [
+            ok({
+              agent: "soar1",
+              savedAt: 0,
+              label: "",
+              sources: [],
+              stats: { decisions, firings: 2 * decisions, elaborations: 0, wmeChanges: 0, wmCurrent: 7, wmMean: 7, wmMax: 7, kernelTime: 0.01, totalTime: 0.01, phases: { input: 0, propose: 0.001, decide: 0, apply: 0.002, output: 0 } },
+              outcome: "stopped",
+              reason: "",
+              topRules: [["fake*propose*wait", decisions]],
+              chunksLearned: 0,
+            }),
+          ];
+        case "soar/runSummaries":
+          return [ok({ directory: "/home/u/.soar-debugger/runs", summaries: [] })];
+        case "soar/saveRunSummary":
+          return [ok({ path: "/home/u/.soar-debugger/runs/soar1-1.json" })];
         default:
           return [ok()];
       }
@@ -483,5 +535,39 @@ describe("App", () => {
     const sent = core.requests.filter((r) => r.command === "soar/setBreakpoints").pop()!;
     expect((sent.arguments as { breakpoints: { name: string }[] }).breakpoints[0]?.name).toBe("go-to");
     expect(localStorage.getItem("soar-debugger.breakpoints")).toContain("go-to");
+  });
+
+  it("shows memories, RL values and statistics, and saves a run summary", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 1");
+    const timeline = screen.getByRole("region", { name: "Decision timeline" });
+    await waitFor(() => expect(timeline.querySelector(".memory-mark")).not.toBeNull());
+
+    fireEvent.click(screen.getByRole("tab", { name: "Memories" }));
+    const tabs = screen.getByRole("tablist", { name: "Memories" });
+    await within(tabs).findByRole("tab", { name: "Semantic memory" });
+    // No episodic memory in this kernel; chunking is there but off.
+    expect(within(tabs).queryByRole("tab", { name: /Episodic/ })).toBeNull();
+    expect(within(tabs).getByRole("tab", { name: /Chunking/ }).textContent).toContain("(off)");
+
+    // Statistics first: cards, firings per rule, and saving a summary.
+    await screen.findByText("Rule firings");
+    expect(screen.getAllByText("fake*propose*wait").length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText("Run label"), { target: { value: "v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save run summary" }));
+    await screen.findByText(/Run summary saved to/);
+    expect(core.requests.find((r) => r.command === "soar/saveRunSummary")?.arguments).toMatchObject({ label: "v1" });
+
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Semantic memory" }));
+    const tree = await screen.findByRole("tree", { name: "Long-term identifiers" });
+    // @1 is reached from @2, so only @2 is a root; unfold it.
+    expect(within(tree).getAllByRole("treeitem")).toHaveLength(1);
+    fireEvent.click(within(tree).getByRole("button", { name: "Unfold" }));
+    expect(within(tree).getByText("beta")).toBeTruthy();
+
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Reinforcement learning" }));
+    await screen.findByRole("cell", { name: "rl*right" });
+    expect(screen.getByRole("img", { name: "RL values over decisions" }).querySelector("polyline")).not.toBeNull();
   });
 });
