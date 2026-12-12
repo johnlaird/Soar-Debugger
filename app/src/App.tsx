@@ -16,7 +16,7 @@ import {
 import { isStopCommand } from "./soarText";
 import { MemoriesView } from "./MemoriesView";
 import { RulesView } from "./RulesView";
-import { GoalStack, Inspector, TaskPanel } from "./StateViews";
+import { GoalStack, Inspector } from "./StateViews";
 import { WmIndex, type Selection, type WmView } from "./state";
 import { Timeline } from "./Timeline";
 import { BreakpointsPanel } from "./BreakpointsPanel";
@@ -29,8 +29,8 @@ interface Connected {
 }
 
 // The main window's five regions, from docs/design (Figure 1): the toolbar,
-// the trace and interaction window (stage 1), the goal stack, task panel
-// and inspector (stage 2), and the decision timeline with breakpoints
+// the trace and interaction window (stage 1), the goal stack and
+// inspector (stage 2), and the decision timeline with breakpoints
 // (stage 4). The rules layout (stage 3) and the memories layout (stage 5)
 // replace them.
 export function App({ transport }: { transport: Transport }) {
@@ -487,16 +487,6 @@ export function App({ transport }: { transport: Transport }) {
           onSelect={setSelection}
           onLocate={(index) => setLocate((l) => ({ index, n: (l?.n ?? 0) + 1 }))}
         />
-        {current !== null && (
-          <TaskPanel
-            client={client}
-            threadId={current}
-            index={wm}
-            decision={viewing ?? undefined}
-            selection={selection}
-            onSelect={setSelection}
-          />
-        )}
       </aside>
 
       <main className="center" hidden={layout !== "debug"}>
@@ -640,7 +630,14 @@ export function App({ transport }: { transport: Transport }) {
       {layout === "memories" && (
         <main className="rules-area">
           {current !== null ? (
-            <MemoriesView key={current} client={client} threadId={current} version={stateTick.n} onNotice={setNotice} />
+            <MemoriesView
+              key={current}
+              client={client}
+              threadId={current}
+              version={stateTick.n}
+              onNotice={setNotice}
+              onRule={showRule}
+            />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>
           )}

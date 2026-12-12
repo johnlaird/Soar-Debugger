@@ -1,6 +1,6 @@
 # Soar Debugger User Manual
 
-This manual explains how to use the Soar debugger: how it connects to Soar, what each part of the window shows, and how to set up the task panel with a conventions file.
+This manual explains how to use the Soar debugger: how it connects to Soar and what each part of the window shows.
 
 ## Contents
 
@@ -11,12 +11,11 @@ This manual explains how to use the Soar debugger: how it connects to Soar, what
 5. [Loading files](#5-loading-files)
 6. [The interaction window, command buttons and trace](#6-the-interaction-window-command-buttons-and-trace)
 7. [Goal stack, working memory and preferences](#7-goal-stack-working-memory-and-preferences)
-8. [The task panel and its conventions file](#8-the-task-panel-and-its-conventions-file)
-9. [Rules](#9-rules)
-10. [Time: the timeline, looking back and breakpoints](#10-time-the-timeline-looking-back-and-breakpoints)
-11. [Stepping back (Soar-Rust and Soar-Rust-Lite)](#11-stepping-back-soar-rust-and-soar-rust-lite)
-12. [Memories and learning](#12-memories-and-learning)
-13. [Where the debugger keeps things](#13-where-the-debugger-keeps-things)
+8. [Rules](#8-rules)
+9. [Time: the timeline, looking back and breakpoints](#9-time-the-timeline-looking-back-and-breakpoints)
+10. [Stepping back (Soar-Rust and Soar-Rust-Lite)](#10-stepping-back-soar-rust-and-soar-rust-lite)
+11. [Memories and learning](#11-memories-and-learning)
+12. [Where the debugger keeps things](#12-where-the-debugger-keeps-things)
 
 ## 1. How the debugger works
 
@@ -66,7 +65,7 @@ The toolbar runs across the top. It has:
 - **Appearance**, to change colours and fonts (below);
 - **Disconnect**.
 
-In the Run layout, the left column holds the goal stack and the task panel; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector, the preferences and the rule matches; the footer holds the breakpoints and the decision timeline.
+In the Run layout, the left column holds the goal stack; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector, the preferences and the rule matches; the footer holds the breakpoints and the decision timeline.
 
 **Appearance.** The **Appearance** menu (also on the connect panel) sets:
 
@@ -76,7 +75,7 @@ In the Run layout, the left column holds the goal stack and the task panel; the 
 
 Changes apply at once and are saved in the configuration file, `~/.soar-debugger/settings.json` (on Windows, `C:\Users\<you>\.soar-debugger\settings.json`), under `appearance`. **Reset to defaults** goes back to Slate, the system fonts and size 13.
 
-Everything is linked by one selection: clicking an identifier in the trace, the goal stack, the task panel or the inspector selects it everywhere.
+Everything is linked by one selection: clicking an identifier in the trace, the goal stack or the inspector selects it everywhere. Clicking a rule's name anywhere (the trace, the inspector, the preferences, the rule matches, the memories and statistics) opens that rule in the Rules layout.
 
 ## 4. Running and stepping
 
@@ -88,7 +87,7 @@ Everything is linked by one selection: clicking an identifier in the trace, the 
 | **Run** | Runs until a breakpoint, a `halt` or **Stop**. |
 | **Stop** | Stops a run. |
 | **Watch…** | Sets Soar's watch level (0 to 5), which decides how much of the trace is shown. |
-| **◀ Step back**, **◀◀ Back** | Soar-Rust and Soar-Rust-Lite started from the connect panel only; see section 11. |
+| **◀ Step back**, **◀◀ Back** | Soar-Rust and Soar-Rust-Lite started from the connect panel only; see section 10. |
 
 You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`.
 
@@ -121,87 +120,14 @@ The buttons are kept between sessions.
 
 **Preferences.** Every candidate operator with its preferences (acceptable, best, better, indifferent, reject, numeric) and the rules that made them, so a tie or a conflict shows its cause.
 
-**Rule matches.** The third inspector tab shows how the selected rule matches now. It shows the rule you last opened (from the trace, the inspector or the preferences), or type a rule's name and press **Show**. If it matches, one instantiation is shown whole, each condition beside the WME that matched it, with ◀ ▶ to page through the others ("Instantiation 2 of 4"). If it doesn't match, a partial match shows each condition matched so far and the condition where matching stops (highlighted); a blocked negation says so. Click an identifier to show it in working memory. **Open in Rules** opens the rule in the Rules layout. Matches are read from the kernel at each stop, so while looking back at an earlier decision they still show the present.
+**Rule matches.** The third inspector tab shows how the selected rule matches now. It shows the rule you last opened (from the trace, the inspector or the preferences), or type a rule's name and press **Show**. If it matches, one instantiation is shown whole, each condition beside the WME that matched it, with ◀ ▶ to page through the others ("Instantiation 2 of 4"). If it doesn't match, a partial match shows each condition matched so far and the condition where matching stops (highlighted); a blocked negation says so. Click an identifier to show it in working memory. The rule's name, or **Open in Rules**, opens the rule in the Rules layout. Matches are read from the kernel at each stop, so while looking back at an earlier decision they still show the present.
 
-## 8. The task panel and its conventions file
-
-### What the task panel is for
-
-Agents written with the Soar library's conventions keep their task bookkeeping in working memory under agreed names: the desired states an agent works towards, operators it has rejected or that failed, errors on the output link, and so on. The task panel collects those items from every state in the goal stack and shows them in one place, so you can see at a glance what the agent is trying to do and what has gone wrong, without searching working memory.
-
-For example, the panel might show:
-
-```
-Desireds
-  S1  D12  achieved
-      ^object B3 ^on B2
-  S7  D40  standing
-      ^count 3
-Rejected operators
-  S7  O88
-      ^name go-to ^target L4
-```
-
-Each item shows the state it was found in, the item's identifier or value (click it to select it everywhere), any marks, and the item's own attributes on one line. Sections with nothing in them are hidden. When you look back at an earlier decision (section 10), the task panel shows that decision too.
-
-### The conventions file
-
-The debugger does not hard-wire the conventions. It reads them from a **conventions file**: a small JSON file that lists the sections of the panel and where in working memory each one looks. Change the file, and the panel shows other conventions, without changing the debugger.
-
-The file has this shape:
-
-```json
-{
-  "sections": [
-    {
-      "label": "Desireds",
-      "path": "desired",
-      "scope": "all",
-      "marks": [
-        { "attribute": "achieved", "label": "achieved" },
-        { "attribute": "standing", "label": "standing" }
-      ]
-    },
-    { "label": "Rejected operators", "path": "rejected-operator", "scope": "all" },
-    { "label": "Failed operators", "path": "failed-operator", "scope": "all" },
-    { "label": "Output errors", "path": "io.output-link.error", "scope": "top" },
-    { "label": "Stuck waits", "path": "stuck-wait-count", "scope": "all" }
-  ]
-}
-```
-
-Each section has:
-
-| Field | Meaning |
-| --- | --- |
-| `label` | The heading shown in the panel. |
-| `path` | The attribute path to follow from a state, with dots between attributes. `desired` finds every `(<s> ^desired <d>)`; `io.output-link.error` finds every `(<s> ^io <i>)`, `(<i> ^output-link <o>)`, `(<o> ^error <e>)`. Every value at the end of the path is one item. |
-| `scope` | `all` looks from every state in the goal stack (the top state and each substate); `top` looks from the top state only. Optional; `all` if left out. |
-| `marks` | Optional. Each mark names an `attribute`: an item that has that attribute gets the mark's `label` as a tag. In the example, a desired with `^achieved` is tagged "achieved". |
-
-Sections appear in the order the file lists them.
-
-### The default, and where the real file lives
-
-The design calls for the conventions file to **live in the Soar library**, beside the rules that create these structures, so the file changes whenever the conventions change and every agent built with the library is shown the same way.
-
-That file does not exist yet. Until it does, the debugger uses the built-in default shown above. **Its sections are guesses** at the library's names (`desired` with `achieved` and `standing`, `rejected-operator`, `failed-operator`, `io.output-link.error`, `stuck-wait-count`), so check them against the library. When the library's file is written, it should follow the format above.
-
-### Loading a conventions file
-
-At the bottom of the task panel, open **Conventions file**:
-
-- **Browse…** picks a JSON file in the system's file dialog and loads it;
-- **Load** loads the path typed in the box;
-- **Default** goes back to the built-in default.
-
-If the file cannot be read or is not in the format above, the panel says why and keeps the conventions it had.
-
-## 9. Rules
+## 8. Rules
 
 The **Rules** layout answers "why didn't this rule fire?".
 
-- **Rule browser:** every rule, grouped by the file it came from, filterable by name and type (propose, apply, elaborate, chunk, justification), with firing counts.
+- **Rule browser:** every rule, grouped by the file it came from, filterable by name and type (propose, apply, elaborate, chunk, justification), with firing counts. **never fired** shows only the rules that have not fired.
+  CSoar reports each rule's file itself. Soar-Rust and Soar-Rust-Lite cannot yet, so the debugger finds the file by reading the files it sourced (the agent file and every file that sources, following `pushd`, `popd` and `cd`). A rule loaded some other way, such as by a `source` the environment ran, shows no file.
 - **Rule view:** the rule's text beside its match counts per condition. The first condition that fails is marked, with the working-memory elements that come closest to matching it.
 - **Instantiations:** for a rule that matches, each match with its variable bindings.
 - **Firing history:** the decisions where the rule fired, linked to the trace and the timeline.
@@ -209,19 +135,21 @@ The **Rules** layout answers "why didn't this rule fire?".
 - **Edit:** press **Edit**, change the rule, then **Enter in agent** (re-enters it with `sp`) or **Enter and save to file** (also writes it back to its source file). For larger edits, **Visual Soar** opens your Visual Soar project and tells you the rule's file and line (set the Visual Soar program once in the field beside it). Visual Soar cannot yet open at a line by itself.
 - **Stop on fire:** sets a breakpoint on the rule.
 
-## 10. Time: the timeline, looking back and breakpoints
+## 9. Time: the timeline, looking back and breakpoints
 
 **Recording.** While the **record** switch is on (it is on by default), the core records each decision's working-memory changes, operators and firings in a history on disk.
 
 **The timeline** in the footer has one column per decision, with lanes for each level of the goal stack (operators, impasses as markers, substates as bars), marks for breakpoint hits, output and errors, and a density lane showing where the agent works hardest.
 
-**The phase strip** beside the timeline's title shows the five phases of Soar's decision cycle (Input, Propose, Decide, Apply, Output) and marks with ▶ the phase the agent will run next. Propose and Apply are the elaboration phases, where rules fire in waves until quiescence. A run by decisions stops before Apply (Soar's default stop phase); **Step phase** moves the mark one phase on. Hover over a phase for what happens in it.
+**The timeline's header** has, from left: **Phase**, the phase strip (below); the range of decisions shown; **Display**, how many decisions to show (the last 50 to 5,000) and **marks per decision**; and the **record** switch. The row of decision numbers above the lanes is labelled **decision**.
 
-**Looking back.** Click an earlier decision on the timeline. Every view (trace, goal stack, task panel, inspector) shows the agent as it was then, rebuilt from the history; a bar says which decision you are looking at, with buttons to move between decisions and to return to now. With CSoar, **Re-run to here (init-soar)** runs the agent again from the start to that decision.
+**The phase strip** shows the five phases of Soar's decision cycle (Input, Propose, Decide, Apply, Output) and marks with ▶ the phase the agent will run next. Propose and Apply are the elaboration phases, where rules fire in waves until quiescence. A run by decisions stops before Apply (Soar's default stop phase); **Step phase** moves the mark one phase on. Hover over a phase for what happens in it.
+
+**Looking back.** Click an earlier decision on the timeline. Every view (trace, goal stack, inspector) shows the agent as it was then, rebuilt from the history; a bar says which decision you are looking at, with buttons to move between decisions and to return to now. With CSoar, **Re-run to here (init-soar)** runs the agent again from the start to that decision.
 
 **Breakpoints.** In the breakpoints panel, **+ Add** stops the agent on: a decision number, an operator being selected, a rule firing, a WME pattern appearing or disappearing, an impasse, output, input, or an operator repeating. Breakpoints are kept between sessions.
 
-## 11. Stepping back (Soar-Rust and Soar-Rust-Lite)
+## 10. Stepping back (Soar-Rust and Soar-Rust-Lite)
 
 With Soar-Rust or Soar-Rust-Lite started from the connect panel, the debugger keeps snapshots of the agent (every 50 decisions, and whenever a run starts after a command changed the agent), so it can put the agent back exactly as it was, random choices included.
 
@@ -231,17 +159,21 @@ With Soar-Rust or Soar-Rust-Lite started from the connect panel, the debugger ke
 
 Running on continues from there. The timeline drops what came after; the trace keeps it below a "Stepped back" line.
 
-## 12. Memories and learning
+## 11. Memories and learning
 
-The **Memories** layout has a tab for each memory the kernel has; tabs for modules the kernel lacks are hidden.
+The **Memories** layout has a tab for each memory the kernel has; tabs for modules the kernel lacks are hidden. The debugger asks the kernel which modules it has, so this works the same for CSoar, Soar-Rust and Soar-Rust-Lite.
 
 - **Semantic memory:** the long-term identifiers as a tree.
 - **Episodic memory:** stored episodes, and their working memory.
 - **Reinforcement learning:** RL rules and their values, with a chart of how the values change over decisions.
-- **Chunking:** learned chunks and their explanations. Explanations exist only for chunks learned after **Record explanations of new chunks** is on (Soar's `explain all on`), so turn it on before running.
-- **Statistics:** decision and firing counts, time per phase, graphs of working-memory size and of rule firings per decision over the recorded decisions, firings per rule, and **Save run summary**, which saves a labelled summary of the run so runs can be compared.
+- **Chunking:** learned chunks and their explanations. Explanations exist only for chunks learned after **Record explanations of new chunks** is on (Soar's `explain all on`), so turn it on before running. Soar-Rust and Soar-Rust-Lite cannot explain chunks yet; there the tab says so and shows each chunk's rule.
+- **Statistics:** decision and firing counts, time per phase, firings per rule (click a rule to open it), and two graphs:
+  - **Msec per decision:** the kernel's CPU time per decision, measured between stops (each stop is a point; step or run in smaller pieces for more points).
+  - **Rule firings and token memory:** rule firings per decision (every decision when the history is recorded, otherwise between stops), against the size of the rete's token memory in KB on its own scale. Token memory is the `token` pool in Soar's `stats -m`; release builds of Soar grow it in whole blocks (32 KB), so it rises in steps. Soar-Rust and Soar-Rust-Lite do not report it.
 
-## 13. Where the debugger keeps things
+  **Save run summary** saves a labelled summary of the run so runs can be compared.
+
+## 12. Where the debugger keeps things
 
 | What | Where |
 | --- | --- |
@@ -249,4 +181,3 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 | Settings, command history, command buttons, breakpoints, the agent file and Soar program | The window's local storage; kept between sessions |
 | Decision history | A file on disk for the session |
 | Run summaries | `~/.soar-debugger/runs` (your home folder) |
-| Task panel conventions | The built-in default, or the file you load (section 8) |

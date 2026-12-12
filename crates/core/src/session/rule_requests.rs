@@ -9,7 +9,7 @@
 //! | `soar/ruleBreak` `{threadId, name, enable}` | stops the run when the rule fires (`production break`) |
 //! | `soar/openInEditor` `{name? , file?, line?, visualSoar?}` | opens Visual Soar on the project holding the rule's file, or the file in the system editor |
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 use super::{Outcome, Session};
 use crate::protocol::Request;
 use crate::rules::{
-    self, RULE_KINDS, RuleInfo, SourceSpan, parse_firing_counts, parse_matches, parse_pattern,
-    parse_rule_list, replace_rule, role_of, rule_name_of, scan_rules, split_rules,
+    self, RULE_KINDS, RuleInfo, SourceSpan, lacks_filename_option, parse_firing_counts,
+    parse_matches, parse_pattern, parse_rule_list, parse_rule_names, replace_rule, role_of,
+    rule_name_of, scan_rules, split_rules,
 };
 use crate::trace::TraceKind;
 
@@ -112,14 +113,69 @@ impl Session {
         }
     }
 
+    /// `print --filename <rest>`, or `print <rest>` on a kernel whose `print`
+    /// has no `--filename` (Soar-Rust, Soar-Rust-Lite). The flag says
+    /// whether the kernel named files. (Those kernels answer with a
+    /// warning, which is not an error, so the text is checked too.)
+    fn print_with_files(&self, agent: &str, rest: &str) -> Result<(String, bool), String> {
+        match self.checked(agent, &format!("print --filename {rest}")) {
+            Ok(text) if !lacks_filename_option(&text) => Ok((text, true)),
+            Err(e) if !lacks_filename_option(&e) => Err(e),
+            _ => Ok((self.checked(agent, &format!("print {rest}"))?, false)),
+        }
+    }
+
+    /// Rules' files as read from the files sourced through the debugger,
+    /// for a kernel that cannot name them.
+    fn files_from_sources(&self) -> HashMap<String, String> {
+        let sourced = self.shared.state.lock().unwrap().sourced.clone();
+        rules::rules_in_sources(&sourced)
+    }
+
+    /// The first line of `print --filename <rule>` names the file; the
+    /// rest is the rule. On a kernel without file names, the whole text is
+    /// the rule and the file is looked for in the sourced files.
+    fn print_rule_with_file(
+        &self,
+        agent: &str,
+        name: &str,
+    ) -> Result<(Option<String>, String), String> {
+        let (printed, named) = self.print_with_files(agent, name)?;
+        if !named {
+            return Ok((self.files_from_sources().remove(name), printed));
+        }
+        let (first, rest) = printed.split_once('\n').unwrap_or((&printed, ""));
+        match first.trim().strip_prefix("# source file:") {
+            Some(f) => {
+                let f = f.trim();
+                let file = (!f.is_empty() && f != "_unknown_").then(|| f.to_owned());
+                Ok((file, rest.to_owned()))
+            }
+            None => Ok((None, printed)),
+        }
+    }
+
     fn rules_list(&self, req: &Request) -> Outcome {
         let (_, agent) = self.agent_arg(req)?;
         let counts = parse_firing_counts(&self.checked(&agent, "firing-counts")?);
         let mut out: Vec<RuleInfo> = Vec::new();
         let mut seen = HashSet::new();
+        let mut from_sources: Option<HashMap<String, String>> = None;
         for (kind, flag) in RULE_KINDS {
-            let text = self.checked(&agent, &rules::list_command(flag))?;
-            for (name, file) in parse_rule_list(&text) {
+            let (text, named) = self.print_with_files(&agent, &format!("--name {flag}"))?;
+            let listed = if named {
+                parse_rule_list(&text)
+            } else {
+                let files = from_sources.get_or_insert_with(|| self.files_from_sources());
+                parse_rule_names(&text)
+                    .into_iter()
+                    .map(|n| {
+                        let f = files.get(&n).cloned();
+                        (n, f)
+                    })
+                    .collect()
+            };
+            for (name, file) in listed {
                 if !seen.insert(name.clone()) {
                     continue;
                 }
@@ -143,14 +199,7 @@ impl Session {
 
     fn rule_detail(&self, req: &Request, name: &str) -> Outcome {
         let (thread_id, agent) = self.agent_arg(req)?;
-        let printed = self.checked(&agent, &format!("print --filename {name}"))?;
-        let (file_line, text) = printed.split_once('\n').unwrap_or(("", &printed));
-        let kernel_file = file_line
-            .trim()
-            .strip_prefix("# source file:")
-            .map(str::trim)
-            .filter(|f| !f.is_empty() && *f != "_unknown_")
-            .map(str::to_owned);
+        let (kernel_file, text) = self.print_rule_with_file(&agent, name)?;
         let file = self.rule_file(name, kernel_file);
         let span = file.as_deref().and_then(|f| self.locate(f, name));
         let source = match (&file, span) {
@@ -265,17 +314,9 @@ impl Session {
         // The file must be known before `sp`: the kernel forgets it then.
         let file = if write {
             let kernel_file = self
-                .checked(&agent, &format!("print --filename {name}"))
+                .print_rule_with_file(&agent, &name)
                 .ok()
-                .and_then(|p| {
-                    p.lines()
-                        .next()?
-                        .trim()
-                        .strip_prefix("# source file:")
-                        .map(str::trim)
-                        .filter(|f| !f.is_empty() && *f != "_unknown_")
-                        .map(str::to_owned)
-                });
+                .and_then(|(file, _)| file);
             let file = args
                 .get("file")
                 .and_then(Value::as_str)
