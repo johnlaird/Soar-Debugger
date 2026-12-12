@@ -503,12 +503,6 @@ describe("App", () => {
     const inspector = screen.getByRole("region", { name: "Inspector" });
     await waitFor(() => expect(inspector.textContent).toContain("fake*propose*wait"));
     fireEvent.click(within(inspector).getByText("fake*propose*wait"));
-    // The Run layout's Rule matches tab shows one match whole.
-    await waitFor(() => expect(inspector.textContent).toContain("Matches now: 1 instantiation."));
-    expect(within(inspector).getByRole("tab", { name: "Rule matches" }).getAttribute("aria-selected")).toBe("true");
-    expect(inspector.textContent).toContain("Instantiation 1 of 1");
-    expect(inspector.querySelector(".match-rows")!.textContent).toContain("^jug J1");
-    fireEvent.click(within(inspector).getByRole("button", { name: "Open in Rules" }));
     const view = await screen.findByRole("region", { name: "Rule view" });
     await waitFor(() => expect(view.textContent).toContain("Matches now: 1 instantiation."));
     const bindings = screen.getByRole("region", { name: "Instantiations" });
@@ -520,6 +514,12 @@ describe("App", () => {
     fireEvent.click(history.querySelector("rect.bar")!);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Rule view" })).toBeNull());
     expect(screen.getByRole("tab", { name: "Run" }).getAttribute("aria-selected")).toBe("true");
+    // The Run layout's Rule matches tab shows the rule last opened, one match whole.
+    const inspector2 = screen.getByRole("region", { name: "Inspector" });
+    fireEvent.click(within(inspector2).getByRole("tab", { name: "Rule matches" }));
+    await waitFor(() => expect(inspector2.textContent).toContain("Matches now: 1 instantiation."));
+    expect(inspector2.textContent).toContain("Instantiation 1 of 1");
+    expect(inspector2.querySelector(".match-rows")!.textContent).toContain("^jug J1");
   });
 
   it("shows the timeline, looks back at an earlier decision and adds a breakpoint", async () => {

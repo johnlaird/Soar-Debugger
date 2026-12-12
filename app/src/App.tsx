@@ -67,12 +67,14 @@ export function App({ transport }: { transport: Transport }) {
   // Stage 3: the rules layout, and a rule to open in it.
   const [layout, setLayout] = useState<"debug" | "rules" | "memories">("debug");
   const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
+  // The rule whose matches the Run layout's Rule matches tab shows; `n`
+  // changes only when a rule is picked there, which opens the tab.
+  const [matchRule, setMatchRule] = useState<{ name: string; n: number } | undefined>(undefined);
   const showRule = useCallback((name: string) => {
     setOpenRule((o) => ({ name, n: (o?.n ?? 0) + 1 }));
+    setMatchRule((o) => ({ name, n: o?.n ?? 0 }));
     setLayout("rules");
   }, []);
-  // The rule whose matches the Run layout's Rule matches tab shows.
-  const [matchRule, setMatchRule] = useState<{ name: string; n: number } | undefined>(undefined);
   const showMatches = useCallback((name: string) => setMatchRule((o) => ({ name, n: (o?.n ?? 0) + 1 })), []);
   // Stage 4: looking back at an earlier decision, and breakpoint hits.
   const [viewing, setViewing] = useState<number | null>(null);
@@ -545,7 +547,7 @@ export function App({ transport }: { transport: Transport }) {
               threadId={current}
               version={versions[current] ?? 0}
               onCommand={runCommand}
-              onRule={showMatches}
+              onRule={showRule}
               onNotice={setNotice}
               onSelectId={(id) => setSelection({ id })}
               selectedId={selection.id}
@@ -574,7 +576,8 @@ export function App({ transport }: { transport: Transport }) {
             index={wm}
             selection={selection}
             onSelect={setSelection}
-            onRule={showMatches}
+            onRule={showRule}
+            onMatchRule={showMatches}
             version={stateTick.n}
             matchRule={matchRule}
             onOpenInRules={showRule}

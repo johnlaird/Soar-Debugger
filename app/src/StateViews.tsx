@@ -216,6 +216,7 @@ export function Inspector({
   selection,
   onSelect,
   onRule,
+  onMatchRule,
   version,
   matchRule,
   onOpenInRules,
@@ -225,8 +226,10 @@ export function Inspector({
   index: WmIndex | null;
   selection: Selection;
   onSelect: Select;
-  /** Shows a rule's matches in the Rule matches tab. */
+  /** Opens a rule in the Rules layout. */
   onRule: (rule: string) => void;
+  /** Shows a rule's matches in the Rule matches tab. */
+  onMatchRule: (rule: string) => void;
   /** Changes at every stop. */
   version: number;
   /** The rule whose matches are shown; `n` changes each time one is picked. */
@@ -234,7 +237,7 @@ export function Inspector({
   onOpenInRules: (rule: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>("wm");
-  // Picking a rule (in the trace, or here) opens its matches.
+  // Picking a rule in the Rule matches tab opens it.
   const [seenRule, setSeenRule] = useState(matchRule?.n);
   if (matchRule?.n !== seenRule) {
     setSeenRule(matchRule?.n);
@@ -266,7 +269,7 @@ export function Inspector({
           threadId={threadId}
           version={version}
           rule={matchRule?.name ?? null}
-          onRule={onRule}
+          onRule={onMatchRule}
           onOpenInRules={onOpenInRules}
           onSelectId={(id) => onSelect({ id })}
         />

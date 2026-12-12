@@ -111,7 +111,7 @@ Paths with spaces and Windows paths are handled for you: the debugger passes the
 
 The buttons are kept between sessions.
 
-**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing, or fold any line by hand. The kind filters (decisions, phases, firings, working-memory changes, preferences, print output, messages, commands) change what is shown, not what is recorded. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name shows its matches in the **Rule matches** tab (section 7). A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
+**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing, or fold any line by hand. The kind filters (decisions, phases, firings, working-memory changes, preferences, print output, messages, commands) change what is shown, not what is recorded. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name opens it in the Rules layout. A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
 
 ## 7. Goal stack, working memory and preferences
 
@@ -121,7 +121,7 @@ The buttons are kept between sessions.
 
 **Preferences.** Every candidate operator with its preferences (acceptable, best, better, indifferent, reject, numeric) and the rules that made them, so a tie or a conflict shows its cause.
 
-**Rule matches.** The third inspector tab shows how the selected rule matches now. Pick a rule by clicking its name in the trace, the inspector or the preferences, or type its name. If it matches, one instantiation is shown whole, each condition beside the WME that matched it, with ◀ ▶ to page through the others ("Instantiation 2 of 4"). If it doesn't match, a partial match shows each condition matched so far and the condition where matching stops (highlighted); a blocked negation says so. Click an identifier to show it in working memory. **Open in Rules** opens the rule in the Rules layout. Matches are read from the kernel at each stop, so while looking back at an earlier decision they still show the present.
+**Rule matches.** The third inspector tab shows how the selected rule matches now. It shows the rule you last opened (from the trace, the inspector or the preferences), or type a rule's name and press **Show**. If it matches, one instantiation is shown whole, each condition beside the WME that matched it, with ◀ ▶ to page through the others ("Instantiation 2 of 4"). If it doesn't match, a partial match shows each condition matched so far and the condition where matching stops (highlighted); a blocked negation says so. Click an identifier to show it in working memory. **Open in Rules** opens the rule in the Rules layout. Matches are read from the kernel at each stop, so while looking back at an earlier decision they still show the present.
 
 ## 8. The task panel and its conventions file
 
