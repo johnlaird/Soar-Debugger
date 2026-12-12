@@ -558,17 +558,44 @@ button:disabled {
 
 /* ---- Connect ---- */
 
+/* One column of rows: the three kernels side by side, then the agent to
+   load, then attaching to a running kernel. */
 .connect {
   grid-area: center;
   padding: 24px;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 320px));
+  display: flex;
+  flex-direction: column;
   gap: 16px;
-  align-content: start;
+  max-width: 1008px;
+  overflow: auto;
+}
+
+.connect-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.connect-row .card button[type="submit"] {
+  margin-top: auto;
+}
+
+.connect .host-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.connect .host-row label:first-child input {
+  width: 16em;
+}
+
+.connect .host-row label:nth-child(2) input {
+  width: 6em;
 }
 
 .connect h1 {
-  grid-column: 1 / -1;
   font-size: calc(18 / 13 * 1rem);
   margin: 0;
 }
@@ -615,7 +642,6 @@ button:disabled {
 }
 
 .connect .error {
-  grid-column: 1 / -1;
   color: #cf222e;
 }
 
@@ -1971,4 +1997,8 @@ textarea:focus-visible {
   overflow: visible;
   position: relative;
   z-index: 10;
+}
+
+.connect .host-row button {
+  align-self: flex-end;
 }

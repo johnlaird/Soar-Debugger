@@ -3,7 +3,7 @@
 //!
 //! Each module's view appears only when the kernel has the module: a
 //! command the kernel does not know fails, and the module is then absent
-//! (Soar-Lite has semantic memory and statistics only).
+//! (Soar-Rust-Lite has semantic memory and statistics only).
 
 use serde::{Deserialize, Serialize};
 

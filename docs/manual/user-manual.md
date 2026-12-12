@@ -14,7 +14,7 @@ This manual explains how to use the Soar debugger: how it connects to Soar, what
 8. [The task panel and its conventions file](#8-the-task-panel-and-its-conventions-file)
 9. [Rules](#9-rules)
 10. [Time: the timeline, looking back and breakpoints](#10-time-the-timeline-looking-back-and-breakpoints)
-11. [Stepping back (Soar-Lite)](#11-stepping-back-soar-lite)
+11. [Stepping back (Soar-Rust and Soar-Rust-Lite)](#11-stepping-back-soar-rust-and-soar-rust-lite)
 12. [Memories and learning](#12-memories-and-learning)
 13. [Where the debugger keeps things](#13-where-the-debugger-keeps-things)
 
@@ -30,18 +30,14 @@ The core can reach three kinds of kernel:
 | Kernel | How the core reaches it | Can step back? |
 | --- | --- | --- |
 | **CSoar** (regular Soar 9.6, written in C++) | Over SML, Soar's network protocol. The debugger either starts Soar's `soar` program or attaches to a kernel that is already running. | No. It can re-run to a decision instead (with `init-soar`). |
-| **Soar-Lite** | Linked into the debugger itself, so it runs inside the same program. | Yes: the debugger keeps snapshots of the agent. |
-| **Soar-Rust** | Not available yet. Its button is on the connect panel, disabled until it is ready. | |
+| **Soar-Rust** (Soar in Rust, still in development) | Linked into the debugger itself, so it runs inside the same program. It can also run on its own and be attached to over SML. | Yes, when linked in: the debugger keeps snapshots of the agent. |
+| **Soar-Rust-Lite** (Soar-Rust without reinforcement learning, working-memory activation, episodic memory, chunking or SVS; formerly Soar-Lite) | Linked into the debugger, like Soar-Rust, or attached to over SML. | Yes, when linked in. |
 
 Everything you see comes from the same few sources: the commands you run, Soar's trace, and working memory as Soar reports it after each stop. The debugger records each decision's working-memory changes on disk, which is what lets you look back at earlier decisions.
 
 ## 2. Starting: the connect panel
 
-When the debugger opens, it shows the connect panel.
-
-**Agent to load.** The file you want sourced when a kernel starts. Type a path, or press **Browse…** to pick a `.soar` file in the system's file dialog. Leave it empty to start with an empty agent. The debugger remembers it.
-
-**Start Soar-Lite.** Runs Soar-Lite inside the debugger and sources the agent file. Choose this when you want to step back.
+When the debugger opens, it shows the connect panel. Its first row starts a kernel (CSoar, Soar-Rust or Soar-Rust-Lite); below it is the agent to load, and last, attaching to a kernel that is already running.
 
 **Start CSoar.** Runs regular Soar 9.6 and attaches to it. The field names Soar's command-line program. Set it once:
 
@@ -50,11 +46,13 @@ When the debugger opens, it shows the connect panel.
 
 The debugger remembers your choice. When you disconnect or close the debugger, the Soar it started stops too.
 
-**Start Soar-Rust.** Not available yet; the button is disabled.
+**Start Soar-Rust.** Runs Soar-Rust inside the debugger and sources the agent file. Soar-Rust has reinforcement learning, working-memory activation, episodic memory, chunking and SVS, and you can step back. It is still in development.
 
-**Attach to a running kernel.** Connects to a Soar kernel that is already listening for SML connections: an environment that created its kernel with a listener, or a kernel that another tool (such as the Java debugger) started. Give the host and port (12121 is Soar's default).
+**Start Soar-Rust-Lite.** Runs Soar-Rust-Lite inside the debugger and sources the agent file. You can step back here too. The epmem, rl and chunk commands are accepted (so agents written for Soar still load) but do nothing.
 
-**Use the demo kernel.** A fake kernel with one agent, for trying the debugger without Soar.
+**Agent to load.** The file sourced into the kernel you start with one of the buttons above. Type a path, or press **Browse…** to pick a `.soar` file in the system's file dialog. Leave it empty to start with an empty agent. The debugger remembers it.
+
+**Attach to a running kernel.** Connects to a kernel that is already listening for SML connections: an environment that created its kernel with a listener, a kernel that another tool (such as the Java debugger) started, or Soar-Rust's or Soar-Rust-Lite's `soar-sml` program. Give the host and port (12121 is Soar's default).
 
 ## 3. The main window
 
@@ -90,7 +88,7 @@ Everything is linked by one selection: clicking an identifier in the trace, the 
 | **Run** | Runs until a breakpoint, a `halt` or **Stop**. |
 | **Stop** | Stops a run. |
 | **Watch…** | Sets Soar's watch level (0 to 5), which decides how much of the trace is shown. |
-| **◀ Step back**, **◀◀ Back** | Soar-Lite only; see section 11. |
+| **◀ Step back**, **◀◀ Back** | Soar-Rust and Soar-Rust-Lite started from the connect panel only; see section 11. |
 
 You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`.
 
@@ -219,9 +217,9 @@ The **Rules** layout answers "why didn't this rule fire?".
 
 **Breakpoints.** In the breakpoints panel, **+ Add** stops the agent on: a decision number, an operator being selected, a rule firing, a WME pattern appearing or disappearing, an impasse, output, input, or an operator repeating. Breakpoints are kept between sessions.
 
-## 11. Stepping back (Soar-Lite)
+## 11. Stepping back (Soar-Rust and Soar-Rust-Lite)
 
-With Soar-Lite, the debugger keeps snapshots of the agent (every 50 decisions, and whenever a run starts after a command changed the agent), so it can put the agent back exactly as it was, random choices included.
+With Soar-Rust or Soar-Rust-Lite started from the connect panel, the debugger keeps snapshots of the agent (every 50 decisions, and whenever a run starts after a command changed the agent), so it can put the agent back exactly as it was, random choices included.
 
 - **◀ Step back** puts the agent back one decision.
 - **◀◀ Back** goes back to the latest earlier breakpoint hit, or as far as the snapshots go.

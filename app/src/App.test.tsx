@@ -63,9 +63,9 @@ function fakeCore(): FakeCore {
         case "attach":
           return [ok({ soar: { kernel: "Fake kernel", threads: [{ id: 1, name: "soar1" }] } })];
         case "launch":
-          // Embedded Soar-Lite announces stepping back before it answers.
+          // Embedded Soar-Rust announces stepping back before it answers.
           core.emit("capabilities", { capabilities: { supportsStepBack: true } });
-          return [ok({ soar: { kernel: "Soar-Lite 0.1 (embedded)", threads: [{ id: 1, name: "soar1" }] } })];
+          return [ok({ soar: { kernel: "Soar-Rust 0.0.3 (embedded)", threads: [{ id: 1, name: "soar1" }] } })];
         case "stepBack":
         case "soar/restoreTo": {
           decisions = req.command === "stepBack" ? decisions - 1 : (args.decision as number);
@@ -317,7 +317,7 @@ function fakeCore(): FakeCore {
 async function attached() {
   const core = fakeCore();
   render(<App transport={core} />);
-  fireEvent.click(await screen.findByText("Use the demo kernel"));
+  fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
   await screen.findByText(/Fake kernel/);
   return core;
 }
@@ -553,15 +553,31 @@ describe("App", () => {
     expect(localStorage.getItem("soar-debugger.breakpoints")).toContain("go-to");
   });
 
-  it("steps back with embedded Soar-Lite, and goes back to a decision from the timeline", async () => {
+  it("orders the start page: kernels, then the agent to load, then attach", async () => {
+    render(<App transport={fakeCore()} />);
+    const buttons = (await screen.findAllByRole("button"))
+      .map((b) => b.textContent)
+      .filter((t) => t?.startsWith("Start") || t === "Attach" || t === "Browse…");
+    expect(buttons).toEqual(["Start CSoar", "Start Soar-Rust", "Start Soar-Rust-Lite", "Browse…", "Attach"]);
+    expect(screen.queryByText(/demo kernel/)).toBeNull();
+  });
+
+  it("starts embedded Soar-Rust-Lite", async () => {
+    const core = fakeCore();
+    render(<App transport={core} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Start Soar-Rust-Lite" }));
+    await screen.findByText(/embedded/);
+    expect(core.requests.find((r) => r.command === "launch")!.arguments).toMatchObject({ kernel: "soar-rust-lite" });
+  });
+
+  it("steps back with embedded Soar-Rust, and goes back to a decision from the timeline", async () => {
     const core = fakeCore();
     render(<App transport={core} />);
     fireEvent.change(await screen.findByLabelText("Source file"), { target: { value: "/agents/count.soar" } });
-    expect((screen.getByRole("button", { name: "Start Soar-Rust" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Start Soar-Lite" }));
-    await screen.findByText(/Soar-Lite 0.1 \(embedded\)/);
+    fireEvent.click(screen.getByRole("button", { name: "Start Soar-Rust" }));
+    await screen.findByText(/Soar-Rust 0.0.3 \(embedded\)/);
     const launch = core.requests.find((r) => r.command === "launch")!;
-    expect(launch.arguments).toEqual({ kernel: "soar-lite", source: "/agents/count.soar" });
+    expect(launch.arguments).toEqual({ kernel: "soar-rust", source: "/agents/count.soar" });
     expect(screen.queryByRole("button", { name: "Re-run to here (init-soar)" })).toBeNull();
 
     for (const d of [1, 2, 3]) {
