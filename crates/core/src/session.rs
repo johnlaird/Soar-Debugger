@@ -237,6 +237,9 @@ struct State {
     /// Hits since the run started, and whether a stop was asked for.
     hits: Vec<Hit>,
     stopping: bool,
+    /// Counts runs, so a stop asked for by a breakpoint in one run cannot
+    /// stop the next if it arrives late.
+    run_gen: u64,
     /// Set once a client asks for RL values: they are then sampled at
     /// every stop.
     rl_watch: bool,
@@ -1249,10 +1252,20 @@ impl Shared {
         let Some(adapter) = state.adapter.clone() else {
             return;
         };
-        // The adapter's thread must not wait on the kernel.
+        // The adapter's thread must not wait on the kernel. The stop is for
+        // this run only: by the time the thread runs, this run may have
+        // ended and the next begun.
         let agent = agent.to_owned();
+        let run = state.run_gen;
+        let shared = Arc::downgrade(self);
         std::thread::spawn(move || {
-            let _ = adapter.stop(&agent);
+            let current = shared.upgrade().is_some_and(|s| {
+                let st = s.state.lock().unwrap();
+                st.running && st.run_gen == run
+            });
+            if current {
+                let _ = adapter.stop(&agent);
+            }
         });
     }
 
@@ -1284,6 +1297,7 @@ impl Shared {
                 let first = {
                     let mut state = shared.state.lock().unwrap();
                     state.running = true;
+                    state.run_gen += 1;
                     state.stopping = false;
                     state.hits.clear();
                     state.threads.first().map_or(1, |t| t.id)
