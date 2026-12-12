@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { pickPath, sourceCommand } from "./files";
+import { pickCheckpointSavePath, pickPath, sourceCommand } from "./files";
 import { CommandButtons } from "./CommandButtons";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { DEFAULT_APPEARANCE, applyAppearance, loadAppearance } from "./appearance";
@@ -26,6 +26,8 @@ interface Connected {
   kernel: string;
   /** The kernel can restore earlier decisions (embedded Soar-Rust or Soar-Rust-Lite, stage 6). */
   stepBack?: boolean;
+  /** Agents can be saved to checkpoint files (the debugger started the kernel). */
+  checkpoints?: boolean;
 }
 
 // The main window's five regions, from docs/design (Figure 1): the toolbar,
@@ -243,10 +245,23 @@ export function App({ transport }: { transport: Transport }) {
     setConnectError(null);
     stepBackRef.current = false;
     try {
-      const r = await client.request<{ soar: { kernel: string; threads: ThreadInfo[] } }>(command, args);
-      setConnected({ kernel: r.soar.kernel, stepBack: stepBackRef.current });
+      const r = await client.request<{
+        soar: {
+          kernel: string;
+          threads: ThreadInfo[];
+          checkpoints?: boolean;
+          checkpoint?: { threadId: number; decision: number; warnings: string[] };
+        };
+      }>(command, args);
+      setConnected({ kernel: r.soar.kernel, stepBack: stepBackRef.current, checkpoints: r.soar.checkpoints === true });
       setThreads(r.soar.threads);
-      setCurrent(r.soar.threads[0]?.id ?? null);
+      setCurrent(r.soar.checkpoint?.threadId ?? r.soar.threads[0]?.id ?? null);
+      const cp = r.soar.checkpoint;
+      if (cp) {
+        setNotice(
+          [`Restored the checkpoint at decision ${cp.decision}.`, ...cp.warnings].join(" "),
+        );
+      }
       setDecisions({});
       bump();
     } catch (e) {
@@ -291,6 +306,22 @@ export function App({ transport }: { transport: Transport }) {
 
   const run = (command: string, args: Record<string, unknown> = {}) =>
     client.request(command, { threadId: current, ...args }).catch((e: unknown) => setNotice(String(e)));
+
+  const saveCheckpoint = async () => {
+    const agentName = threads.find((t) => t.id === current)?.name ?? "agent";
+    const d = current !== null ? decisions[String(current)] : undefined;
+    const path = await pickCheckpointSavePath(`${agentName}-decision-${d ?? 0}.json`);
+    if (!path) return;
+    try {
+      const r = await client.request<{ decision: number; warnings: string[] }>("soar/saveCheckpoint", {
+        threadId: current,
+        path,
+      });
+      setNotice([`Saved a checkpoint at decision ${r.decision} to ${path}.`, ...r.warnings].join(" "));
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
 
   const createAgent = async (name: string) => {
     setNewAgent(null);
@@ -469,6 +500,16 @@ export function App({ transport }: { transport: Transport }) {
         >
           Source…
         </button>
+        {connected.checkpoints && (
+          <button
+            type="button"
+            disabled={running}
+            title="Save this agent as it is now to a file, to resume from it in a later run (start page: Resume from a checkpoint)"
+            onClick={() => void saveCheckpoint()}
+          >
+            Checkpoint…
+          </button>
+        )}
         <span className="decision">Decision {decision ?? "–"}</span>
         <span className="status" role="status" title={notice ?? undefined}>
           <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />

@@ -629,3 +629,75 @@ fn memories_and_learning_over_sml() {
     assert_eq!(s["chunksLearned"], 1);
     c.ok("disconnect", json!({}));
 }
+
+/// A checkpoint saved mid-run restores in a new kernel exactly: the same
+/// working memory (timetags included), and the same random choices after.
+#[test]
+fn checkpoints_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/agents/water-jug-lookahead.soar"
+    );
+    let wm = |c: &mut Client| -> Vec<String> {
+        let s = c.ok("soar/state", json!({"refresh": true}));
+        let mut w: Vec<String> = s["wmes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| format!("{} {} {} {}", w["id"], w["attr"], w["value"], w["timetag"]))
+            .collect();
+        w.sort();
+        w
+    };
+    let wait = Duration::from_secs(30);
+    let mut a = Client::new();
+    a.ok("initialize", json!({"adapterID": "soar"}));
+    let body = a.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+    assert_eq!(body["soar"]["checkpoints"], true);
+    a.ok("soar/run", json!({"unit": "decision", "count": 6}));
+    a.wait_event("stopped", wait);
+    a.ok(
+        "evaluate",
+        json!({"expression": "sp {checkpoint*mark (state <s> ^superstate nil) --> (<s> ^marked yes)}"}),
+    );
+    a.ok("stepIn", json!({}));
+    a.wait_event("stopped", wait);
+    a.ok("soar/run", json!({"unit": "decision", "count": 5}));
+    a.wait_event("stopped", wait);
+    let dir = std::env::temp_dir().join(format!("csoar-checkpoint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("jug.json");
+    let saved = a.ok(
+        "soar/saveCheckpoint",
+        json!({"path": path.to_str().unwrap()}),
+    );
+    assert!(saved["decision"].as_u64().unwrap() >= 10, "{saved}");
+    let wm_a = wm(&mut a);
+    assert!(wm_a.iter().any(|w| w.contains("marked")));
+
+    let mut b = Client::new();
+    b.ok("initialize", json!({"adapterID": "soar"}));
+    let body = b.ok(
+        "launch",
+        json!({"soarPath": soar, "checkpoint": path.to_str().unwrap()}),
+    );
+    assert_eq!(body["soar"]["checkpoint"]["warnings"], json!([]), "{body}");
+    let stopped = b.wait_event("stopped", wait);
+    let id = body["soar"]["checkpoint"]["threadId"].to_string();
+    assert_eq!(stopped["soar"]["decisions"][&id], saved["decision"]);
+    assert_eq!(wm(&mut b), wm_a);
+
+    for c in [&mut a, &mut b] {
+        c.ok("soar/run", json!({"unit": "decision", "count": 25}));
+        c.wait_event("stopped", wait);
+    }
+    assert_eq!(wm(&mut a), wm(&mut b));
+    for c in [&mut a, &mut b] {
+        c.ok("disconnect", json!({"terminateDebuggee": true}));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
