@@ -56,18 +56,6 @@ export interface WmeSupport {
   rule?: string;
 }
 
-export interface TaskItem {
-  state: string;
-  value: string;
-  summary: string;
-  marks: string[];
-}
-
-export interface TaskSection {
-  label: string;
-  items: TaskItem[];
-}
-
 /** What the developer has clicked: shared by every view. */
 export interface Selection {
   /** An identifier: a state, an operator or any other. */

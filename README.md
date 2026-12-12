@@ -2,7 +2,7 @@
 
 A new standalone debugger for Soar agents, to replace the Soar Java Debugger. It keeps the interaction window and trace, and adds linked views of working memory, the goal stack, rule matches and a decision timeline with history and conditional breakpoints.
 
-Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or starts one, and has the interaction window, the structured trace and run controls for several agents (stage 1); the working-memory inspector, goal stack, operator preferences and task panel (stage 2); and a Rules layout with a rule browser by source file, match counts with the failing condition and its closest WMEs, current instantiations with bindings, firing history, why-not for a WME, in-place rule edits written back to the source file, stop-on-fire and opening Visual Soar (stage 3); and a decision timeline backed by an on-disk history of every decision's working-memory changes, looking back at earlier decisions in every view, re-running to a decision, and conditional breakpoints on decisions, operators, rules, WME patterns, impasses, output, input and repeated operators (stage 4). Stage 5 (Memories and learning) is next.
+Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or starts one, and has the interaction window, the structured trace and run controls for several agents (stage 1); the working-memory inspector, goal stack, operator preferences (stage 2); and a Rules layout with a rule browser by source file, match counts with the failing condition and its closest WMEs, current instantiations with bindings, firing history, why-not for a WME, in-place rule edits written back to the source file, stop-on-fire and opening Visual Soar (stage 3); and a decision timeline backed by an on-disk history of every decision's working-memory changes, looking back at earlier decisions in every view, re-running to a decision, and conditional breakpoints on decisions, operators, rules, WME patterns, impasses, output, input and repeated operators (stage 4). Stage 5 (Memories and learning) is next.
 
 ## Layout
 
@@ -15,7 +15,7 @@ Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or s
 
 ## Using it
 
-The [user manual](docs/manual/user-manual.md) explains the debugger in full, including the task panel and its conventions file.
+The [user manual](docs/manual/user-manual.md) explains the debugger in full.
 
 The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** or **Start Soar-Rust-Lite** (both linked into the debugger, and both can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
 
@@ -79,6 +79,6 @@ Without `SOAR_BIN` that test is skipped. CI builds Soar 9.6.5 and runs it.
 - Rust core with a TypeScript user interface, packaged with Tauri 2.
 - The core connects to Soar 9.6 kernels and to Soar-Lite through SML; Soar-Lite can also be linked in directly.
 - The core's client protocol follows the Debug Adapter Protocol, so Visual Soar and, later, IDEs such as VS Code can attach to it. The standalone debugger remains the main tool.
-- The task panel's conventions file lives in the Soar library.
+- The task panel's conventions file lives in the Soar library. (The task panel was taken out on 12 December 2026 and is on the to-do list for later.)
 
 Assisted by Claude.

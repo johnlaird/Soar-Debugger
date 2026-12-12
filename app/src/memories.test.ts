@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { DecisionRecord } from "./history";
-import { compareRuns, firingsLine, ltiLinks, memoryKind, retrievedEpisode, rlLines, wmeLines, wmSizeLine, type RunSummary, type Stats } from "./memories";
+import {
+  compareRuns,
+  firingsLine,
+  firingsPerStopLine,
+  ltiLinks,
+  memoryKind,
+  msPerDecisionLine,
+  retrievedEpisode,
+  rlLines,
+  tokenLine,
+  wmeLines,
+  type RunSummary,
+  type Stats,
+} from "./memories";
 
 const rec = (decision: number, extra: Partial<DecisionRecord> = {}): DecisionRecord => ({
   decision,
@@ -21,9 +34,20 @@ describe("memories", () => {
     expect(lines[0]?.points).toEqual([{ x: 1, y: 0 }, { x: 4, y: 0.5 }]);
   });
 
-  it("finds WM sizes and memory marks in the history", () => {
-    const records = [rec(1, { wmSize: 10, memory: ["smem query"] }), rec(2), rec(3, { wmSize: 12, memory: ["smem success", "epmem query"] })];
-    expect(wmSizeLine(records)).toEqual([{ x: 1, y: 10 }, { x: 3, y: 12 }]);
+  it("turns stop samples into msec per decision, firings and token memory", () => {
+    const series = [
+      { decision: 0, kernelTime: 0, firings: 0, tokenBytes: 32768 },
+      { decision: 4, kernelTime: 0.002, firings: 8, tokenBytes: 65536 },
+      { decision: 4, kernelTime: 0.002, firings: 8 },
+      { decision: 10, kernelTime: 0.005, firings: 20 },
+    ];
+    expect(msPerDecisionLine(series)).toEqual([{ x: 4, y: 0.5 }, { x: 10, y: 0.5 }]);
+    expect(firingsPerStopLine(series)).toEqual([{ x: 4, y: 2 }, { x: 10, y: 2 }]);
+    expect(tokenLine(series)).toEqual([{ x: 0, y: 32 }, { x: 4, y: 64 }]);
+  });
+
+  it("finds firings and memory marks in the history", () => {
+    const records = [rec(1, { memory: ["smem query"] }), rec(2), rec(3, { memory: ["smem success", "epmem query"] })];
     expect(firingsLine(records).map((p) => p.x)).toEqual([1, 2, 3]);
     expect(memoryKind(records[0]!.memory!)).toBe("smem");
     expect(memoryKind(records[2]!.memory!)).toBe("both");
