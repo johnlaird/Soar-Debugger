@@ -46,6 +46,9 @@
 //! decisions; `stepBack`, `reverseContinue`, `soar/restoreTo` and
 //! `soar/snapshots`; see [`step_back`].
 //!
+//! Checkpoints: `soar/saveCheckpoint`, `soar/checkpointInfo`, and
+//! `launch` with a `checkpoint`; see [`checkpoint_requests`].
+//!
 //! Events: `initialized`, `capabilities`, `continued`, `stopped` (with `soar.decisions` per
 //! thread), `thread`, `output`, `terminated`, and `soar/traceChanged`
 //! (sent at most every 50 ms per agent while its trace grows).
@@ -53,6 +56,7 @@
 //! Requests that run the kernel answer at once and run on a thread of their
 //! own, so `pause` and other requests are served while the kernel runs.
 
+mod checkpoint_requests;
 mod history_requests;
 mod memory_requests;
 mod rule_requests;
@@ -74,6 +78,7 @@ use crate::adapter::{
     AdapterError, CommandOutput, FakeKernel, KernelAdapter, KernelEvent, RunRequest, RunUnit,
 };
 use crate::breakpoints::{Breakpoints, Hit};
+use crate::checkpoint::Journal;
 use crate::history::{self, History, TraceSettings};
 use crate::launch::LaunchedKernel;
 use crate::protocol::{Event, Message, Request, Response};
@@ -184,6 +189,9 @@ struct AgentThread {
     last_run: Option<(String, bool)>,
     /// RL values sampled at stops (stage 5).
     rl_series: Vec<RlSample>,
+    /// What the debugger has done to the agent since it created it, for
+    /// checkpoints; `None` for an agent it found in an attached kernel.
+    journal: Option<Journal>,
 }
 
 /// RL rule values at a decision.
@@ -243,6 +251,13 @@ struct State {
     /// Set once a client asks for RL values: they are then sampled at
     /// every stop.
     rl_watch: bool,
+    /// The kind of kernel the debugger started (`csoar`, `soar-rust` or
+    /// `soar-rust-lite`), whose agents can be checkpointed; `None` when
+    /// attached.
+    started: Option<&'static str>,
+    /// Set while a checkpoint is replayed: the kernel's trace and run
+    /// events are not shown.
+    replaying: bool,
 }
 
 impl State {
@@ -265,6 +280,7 @@ impl State {
             wm_dirty: false,
             last_run: None,
             rl_series: Vec::new(),
+            journal: None,
         });
         self.threads.last_mut().expect("just pushed")
     }
@@ -435,6 +451,7 @@ impl Session {
                     };
                 self.install(adapter, None).map_err(|e| e.to_string())
             }
+            "launch" if args.get("checkpoint").is_some() => self.launch_checkpoint(req),
             "launch"
                 if matches!(
                     args.get("kernel").and_then(Value::as_str),
@@ -464,9 +481,11 @@ impl Session {
                         }
                     }
                 };
-                let body = self
+                let mut body = self
                     .install(Arc::new(adapter), Some(launched))
                     .map_err(|e| e.to_string())?;
+                self.start_journals("csoar");
+                body["soar"]["checkpoints"] = json!(true);
                 self.source_files(req)?;
                 Ok(body)
             }
@@ -676,6 +695,7 @@ impl Session {
                     .create_agent(name)
                     .map_err(|e| e.to_string())?;
                 let id = self.shared.state.lock().unwrap().thread_by_name(name).id;
+                self.start_journal(name, None);
                 Ok(json!({ "threadId": id }))
             }
             "soar/state" => {
@@ -913,6 +933,7 @@ impl Session {
                 .or_else(|| self.history_request(req))
                 .or_else(|| self.step_back_request(req))
                 .or_else(|| self.memory_request(req))
+                .or_else(|| self.checkpoint_request(req))
                 .unwrap_or_else(|| Err(format!("unsupported request: {other}"))),
         }
     }
@@ -935,6 +956,7 @@ impl Session {
             let mut state = self.shared.state.lock().unwrap();
             let old = state.adapter.replace(adapter);
             state.launched = launched;
+            state.started = None;
             state.commands = None;
             state.threads.clear();
             for agent in &agents {
@@ -1002,6 +1024,7 @@ impl Session {
             // Back to the user's own settings, so the command changes those.
             let _ = adapter.execute(agent, &user.command());
         }
+        self.journal(agent, command, &*adapter);
         let result = adapter.execute(agent, command);
         if touches_trace {
             let _ = self.shared.read_trace_settings(agent);
@@ -1291,7 +1314,10 @@ impl Shared {
     }
 
     fn on_kernel_event(shared: &Arc<Shared>, event: KernelEvent) {
+        let replaying = shared.state.lock().unwrap().replaying;
         match event {
+            KernelEvent::Trace { .. } | KernelEvent::RunStarted | KernelEvent::RunStopped
+                if replaying => {}
             KernelEvent::Trace { agent, items } => shared.push_trace(&agent, items),
             KernelEvent::RunStarted => {
                 let first = {
@@ -2022,6 +2048,149 @@ mod tests {
     #[test]
     fn embedded_soar_rust_steps_back_and_continues() {
         embedded_steps_back_and_continues("soar-rust", "Soar-Rust 0.");
+    }
+
+    #[cfg(feature = "soar-lite")]
+    #[test]
+    fn embedded_soar_rust_lite_checkpoints() {
+        embedded_checkpoints("soar-rust-lite");
+    }
+
+    #[cfg(feature = "soar-rust")]
+    #[test]
+    fn embedded_soar_rust_checkpoints() {
+        embedded_checkpoints("soar-rust");
+    }
+
+    /// A checkpoint saved mid-run and restored in a new session puts the
+    /// agent back exactly: the same working memory, and the same random
+    /// choices from there on.
+    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    fn embedded_checkpoints(kernel: &str) {
+        let dir = std::env::temp_dir().join(format!("{kernel}-checkpoint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("walk.soar");
+        std::fs::write(
+            &file,
+            r#"
+sp {propose*init (state <s> ^superstate nil -^count) --> (<s> ^operator <o> + =) (<o> ^name init)}
+sp {apply*init (state <s> ^operator.name init) --> (<s> ^count 0)}
+sp {propose*inc (state <s> ^count <c>) --> (<s> ^operator <o> + =) (<o> ^name inc ^n <c>)}
+sp {propose*dec (state <s> ^count <c>) --> (<s> ^operator <o> + =) (<o> ^name dec ^n <c>)}
+sp {apply*inc (state <s> ^operator <o> ^count <c>) (<o> ^name inc) --> (<s> ^count <c> - (+ <c> 1))}
+sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^count <c> - (- <c> 1))}
+"#,
+        )
+        .unwrap();
+        let wm = |h: &mut Harness| -> Vec<String> {
+            let state = h.ok("soar/state", json!({"refresh": true}));
+            let mut w: Vec<String> = state["wmes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|w| format!("{} {} {} {}", w["id"], w["attr"], w["value"], w["timetag"]))
+                .collect();
+            w.sort();
+            w
+        };
+        let ops = |h: &mut Harness, from: u64| -> Vec<String> {
+            h.ok("soar/history", json!({"from": from, "to": from + 19}))["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["lines"][0]["name"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+
+        let mut a = Harness::empty();
+        let body = a.ok(
+            "launch",
+            json!({"kernel": kernel, "source": file.to_str().unwrap()}),
+        );
+        assert_eq!(body["soar"]["checkpoints"], true, "{body}");
+        a.ok("soar/run", json!({"unit": "decision", "count": 7}));
+        a.wait_event("stopped");
+        // A rule typed at the prompt, and a stop between phases.
+        a.ok(
+            "evaluate",
+            json!({"expression": "sp {elaborate*big (state <s> ^count > 2) --> (<s> ^big yes)}"}),
+        );
+        a.ok("stepIn", json!({}));
+        a.wait_event("stopped");
+        a.ok("soar/run", json!({"unit": "decision", "count": 5}));
+        a.wait_event("stopped");
+        a.ok("stepIn", json!({}));
+        a.wait_event("stopped");
+        let path = dir.join("walk.checkpoint.json");
+        let saved = a.ok(
+            "soar/saveCheckpoint",
+            json!({"path": path.to_str().unwrap()}),
+        );
+        assert_eq!(saved["steps"], 2, "{saved}");
+        let wm_a = wm(&mut a);
+        let info = a.ok(
+            "soar/checkpointInfo",
+            json!({"path": path.to_str().unwrap()}),
+        );
+        assert_eq!(info["kernel"], kernel);
+        assert_eq!(info["decision"], saved["decision"]);
+
+        let mut b = Harness::empty();
+        let body = b.ok("launch", json!({"checkpoint": path.to_str().unwrap()}));
+        assert_eq!(
+            body["soar"]["checkpoint"]["decision"], saved["decision"],
+            "{body}"
+        );
+        assert_eq!(body["soar"]["checkpoint"]["warnings"], json!([]), "{body}");
+        let stopped = b.wait_event("stopped");
+        assert_eq!(stopped["soar"]["decisions"]["1"], saved["decision"]);
+        assert_eq!(wm(&mut b), wm_a);
+
+        // From here both make the same choices.
+        for h in [&mut a, &mut b] {
+            h.ok("soar/run", json!({"unit": "decision", "count": 20}));
+            h.wait_event("stopped");
+        }
+        let from = saved["decision"].as_u64().unwrap() + 1;
+        let (oa, ob) = (ops(&mut a, from), ops(&mut b, from));
+        assert!(oa.len() >= 19, "{oa:?}");
+        assert_eq!(oa, ob);
+        assert_eq!(wm(&mut a), wm(&mut b));
+
+        // A checkpoint saved from the restored agent restores too.
+        let again = dir.join("again.json");
+        b.ok(
+            "soar/saveCheckpoint",
+            json!({"path": again.to_str().unwrap()}),
+        );
+        let mut c = Harness::empty();
+        c.ok("launch", json!({"checkpoint": again.to_str().unwrap()}));
+        c.wait_event("stopped");
+        assert_eq!(wm(&mut c), wm(&mut b));
+
+        // An edited source file is reported.
+        std::fs::write(&file, "# changed\n").unwrap();
+        let info = a.ok(
+            "soar/checkpointInfo",
+            json!({"path": path.to_str().unwrap()}),
+        );
+        assert_eq!(info["changedFiles"].as_array().unwrap().len(), 1, "{info}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attached_agents_have_no_checkpoints() {
+        let mut h = Harness::new();
+        let out = h.request("soar/saveCheckpoint", json!({"path": "/tmp/x.json"}));
+        let r = response(&out[0]);
+        assert!(!r.success);
+        assert!(
+            r.message
+                .as_deref()
+                .unwrap_or("")
+                .contains("debugger started"),
+            "{r:?}"
+        );
     }
 
     #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]

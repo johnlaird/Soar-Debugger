@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The system file dialog: picks a file with a space in a Windows path.
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: () => Promise.resolve("C:\\My Agents\\count.soar"),
+  save: () => Promise.resolve("C:\\Checkpoints\\soar1.json"),
 }));
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "./App";
@@ -65,7 +66,22 @@ function fakeCore(): FakeCore {
         case "launch":
           // Embedded Soar-Rust announces stepping back before it answers.
           core.emit("capabilities", { capabilities: { supportsStepBack: true } });
-          return [ok({ soar: { kernel: "Soar-Rust 0.0.3 (embedded)", threads: [{ id: 1, name: "soar1" }] } })];
+          if (args.checkpoint) {
+            decisions = 12;
+            setTimeout(() => core.emit("stopped", { reason: "entry", soar: { decisions: { "1": 12 } } }), 0);
+          }
+          return [
+            ok({
+              soar: {
+                kernel: "Soar-Rust 0.0.3 (embedded)",
+                threads: [{ id: 1, name: "soar1" }],
+                checkpoints: true,
+                ...(args.checkpoint ? { checkpoint: { threadId: 1, decision: 12, warnings: [] } } : {}),
+              },
+            }),
+          ];
+        case "soar/saveCheckpoint":
+          return [ok({ path: args.path, decision: decisions, steps: 1, warnings: [] })];
         case "stepBack":
         case "soar/restoreTo": {
           decisions = req.command === "stepBack" ? decisions - 1 : (args.decision as number);
@@ -566,8 +582,37 @@ describe("App", () => {
     const buttons = (await screen.findAllByRole("button"))
       .map((b) => b.textContent)
       .filter((t) => t?.startsWith("Start") || t === "Attach" || t === "Browse…");
-    expect(buttons).toEqual(["Start CSoar", "Start Soar-Rust", "Start Soar-Rust-Lite", "Browse…", "Attach"]);
+    expect(buttons).toEqual(["Start CSoar", "Start Soar-Rust", "Start Soar-Rust-Lite", "Browse…", "Browse…", "Attach"]);
     expect(screen.queryByText(/demo kernel/)).toBeNull();
+  });
+
+  it("saves a checkpoint, and resumes from one on the start page", async () => {
+    const core = fakeCore();
+    render(<App transport={core} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Start Soar-Rust" }));
+    await screen.findByText(/embedded/);
+    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    await screen.findByText("Decision 1");
+    fireEvent.click(screen.getByRole("button", { name: "Checkpoint…" }));
+    await screen.findByText(/Saved a checkpoint at decision 1/);
+    expect(core.requests.find((r) => r.command === "soar/saveCheckpoint")!.arguments).toEqual({
+      threadId: 1,
+      path: "C:\\Checkpoints\\soar1.json",
+    });
+
+    cleanup();
+    const next = fakeCore();
+    render(<App transport={next} />);
+    const resume = await screen.findByRole("button", { name: "Resume" });
+    expect(resume).toHaveProperty("disabled", true);
+    fireEvent.change(screen.getByLabelText("Checkpoint file"), { target: { value: "/cps/soar1.json" } });
+    fireEvent.click(resume);
+    await screen.findByText(/Restored the checkpoint at decision 12/);
+    await screen.findByText("Decision 12");
+    expect(next.requests.find((r) => r.command === "launch")!.arguments).toEqual({
+      checkpoint: "/cps/soar1.json",
+      soarPath: "soar",
+    });
   });
 
   it("starts embedded Soar-Rust-Lite", async () => {
