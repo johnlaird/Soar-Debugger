@@ -155,6 +155,16 @@ pub trait KernelAdapter: Send + Sync {
         self.execute(agent, "stop-soar").map(|_| ())
     }
 
+    /// Asks the kernel to stop without waiting; false when the adapter
+    /// cannot (then [`KernelAdapter::stop`] is called from another thread).
+    fn request_stop(&self, _agent: &str) -> bool {
+        false
+    }
+
+    /// Whether breakpoints want trace events handled before the kernel
+    /// runs on (see the SML adapter).
+    fn set_precise_stops(&self, _on: bool) {}
+
     /// The agent's decision count.
     fn decision_count(&self, agent: &str) -> Result<u64, AdapterError>;
 
@@ -166,6 +176,13 @@ pub trait KernelAdapter: Send + Sync {
 
     /// Creates a new agent in the kernel.
     fn create_agent(&self, name: &str) -> Result<(), AdapterError>;
+
+    /// Turns Fast Execution on or off: when on, the kernel sends no trace
+    /// events (and the embedded kernels take no snapshots), so a run costs
+    /// about what it costs without the debugger.
+    fn set_fast(&self, _on: bool) -> Result<(), AdapterError> {
+        Ok(())
+    }
 
     /// Puts the agent back as it was at the end of decision `decision`, so
     /// that running on continues from there (stage 6, embedded Soar-Lite).

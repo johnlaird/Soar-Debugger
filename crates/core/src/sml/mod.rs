@@ -22,7 +22,7 @@ pub mod xml;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -37,6 +37,10 @@ pub const DEFAULT_PORT: u16 = 12121;
 /// Messages larger than this are refused as corrupt.
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 
+/// The longest a trace event's acknowledgement waits for the event to be
+/// handled (see `Inner::hold_acks`).
+const HOLD_LIMIT: Duration = Duration::from_millis(100);
+
 /// Kernel-wide events the adapter registers for.
 const SYSTEM_EVENTS: [&str; 5] = [
     "system-start",
@@ -50,7 +54,9 @@ type Reply = Result<Element, AdapterError>;
 
 enum Incoming {
     Response(u64, Element),
-    Event(Element),
+    /// An event, with a channel to signal once it is handled when its
+    /// acknowledgement waits for that.
+    Event(Element, Option<mpsc::Sender<()>>),
     Closed(String),
 }
 
@@ -61,6 +67,18 @@ struct Inner {
     closed: Mutex<Option<String>>,
     listener: Mutex<Option<Listener>>,
     info: Mutex<KernelInfo>,
+    /// Fast Execution is on.
+    fast: AtomicBool,
+    /// The debugger started the kernel's host program (`soar -l`), whose
+    /// own console nobody reads.
+    own_host: AtomicBool,
+    /// A run is going on with the kernel's text output off; held while
+    /// turning it off or on.
+    quiet_run: Mutex<bool>,
+    /// Breakpoints are set: each trace event is handled (and any stop it
+    /// asks for sent) before it is acknowledged, so the kernel stops within
+    /// a step of the hit rather than runs on while the debugger catches up.
+    hold_acks: AtomicBool,
 }
 
 /// A connection to a kernel over SML.
@@ -106,6 +124,10 @@ impl SmlAdapter {
                 name: "SML kernel".to_owned(),
                 supports_step_back: false,
             }),
+            fast: AtomicBool::new(false),
+            own_host: AtomicBool::new(false),
+            quiet_run: Mutex::new(false),
+            hold_acks: AtomicBool::new(false),
         });
 
         let (tx, rx) = mpsc::channel();
@@ -127,6 +149,26 @@ impl SmlAdapter {
         let adapter = SmlAdapter { inner };
         adapter.handshake()?;
         Ok(adapter)
+    }
+
+    /// Marks the kernel's host program as the one the debugger started:
+    /// its console is not read, so it is kept quiet during runs.
+    pub fn own_host(&self) {
+        self.inner.own_host.store(true, Ordering::SeqCst);
+        self.inner.set_interrupt_check_rate();
+    }
+
+    /// Runs a command line as it is.
+    fn execute_line(&self, agent: &str, command: &str) -> Result<CommandOutput, AdapterError> {
+        let reply = self
+            .inner
+            .call("cmdline", true, &[("agent", agent), ("line", command)])?;
+        let text = result_text(&reply);
+        match reply.child("error") {
+            Some(error) if text.is_empty() => Ok(CommandOutput::error(error.all_text())),
+            Some(_) => Ok(CommandOutput::error(text)),
+            None => Ok(CommandOutput::ok(text)),
+        }
     }
 
     fn handshake(&self) -> Result<(), AdapterError> {
@@ -162,6 +204,26 @@ impl SmlAdapter {
 }
 
 impl Inner {
+    /// Whether a run's text output is turned off: always for a host
+    /// program the debugger started, otherwise in Fast Execution.
+    fn quiet_runs(&self) -> bool {
+        self.own_host.load(Ordering::SeqCst) || self.fast.load(Ordering::SeqCst)
+    }
+
+    /// The kernel fires an interrupt-check event to its host program every
+    /// 10 steps; the `soar` program's handler can then wait up to 5 ms,
+    /// about 0.5 ms a decision. Stopping does not need it (the kernel reads
+    /// the debugger's messages at every step), so it is made rare when the
+    /// debugger started the host, or in Fast Execution.
+    fn set_interrupt_check_rate(&self) {
+        let rate = if self.quiet_runs() {
+            "1000000000"
+        } else {
+            "10"
+        };
+        let _ = self.call("set_interrupt_check_rate", false, &[("value", rate)]);
+    }
+
     fn check_open(&self) -> Result<(), AdapterError> {
         match &*self.closed.lock().unwrap() {
             Some(reason) => Err(AdapterError::Disconnected(reason.clone())),
@@ -310,7 +372,24 @@ fn read_loop(
                 }
             }
             Some("call") => {
-                // Acknowledge first: the kernel waits for this.
+                // Acknowledge first: the kernel waits for this. With
+                // breakpoints set, a trace event is handled first, but never
+                // held for long.
+                let held = inner.hold_acks.load(Ordering::SeqCst)
+                    && el
+                        .child("command")
+                        .and_then(|c| c.arg("eventid"))
+                        .is_some_and(|e| e == "xml-trace-output");
+                let done = if held {
+                    let (done_tx, done_rx) = mpsc::channel();
+                    let _ = tx.send(Incoming::Event(el.clone(), Some(done_tx)));
+                    Some(done_rx)
+                } else {
+                    None
+                };
+                if let Some(done_rx) = done {
+                    let _ = done_rx.recv_timeout(HOLD_LIMIT);
+                }
                 if let Some(id) = el.attr("id") {
                     let our_id = inner.next_id.fetch_add(1, Ordering::SeqCst);
                     let sent = frame(&xml::ack(our_id, id)).and_then(|f| {
@@ -321,7 +400,9 @@ fn read_loop(
                         break "could not acknowledge an event".to_owned();
                     }
                 }
-                let _ = tx.send(Incoming::Event(el));
+                if !held {
+                    let _ = tx.send(Incoming::Event(el, None));
+                }
             }
             _ => {}
         }
@@ -340,7 +421,12 @@ fn dispatch_loop(rx: &mpsc::Receiver<Incoming>, inner: &std::sync::Weak<Inner>) 
                     let _ = tx.send(Ok(el));
                 }
             }
-            Incoming::Event(el) => handle_event(&inner, &el),
+            Incoming::Event(el, done) => {
+                handle_event(&inner, &el);
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
+            }
             Incoming::Closed(reason) => {
                 inner.close(&reason);
                 return;
@@ -410,15 +496,69 @@ impl KernelAdapter for SmlAdapter {
     }
 
     fn execute(&self, agent: &str, command: &str) -> Result<CommandOutput, AdapterError> {
-        let reply = self
-            .inner
-            .call("cmdline", true, &[("agent", agent), ("line", command)])?;
-        let text = result_text(&reply);
-        match reply.child("error") {
-            Some(error) if text.is_empty() => Ok(CommandOutput::error(error.all_text())),
-            Some(_) => Ok(CommandOutput::error(text)),
-            None => Ok(CommandOutput::ok(text)),
+        if !self.inner.quiet_runs() && !*self.inner.quiet_run.lock().unwrap() {
+            return self.execute_line(agent, command);
         }
+        // The kernel's text output goes to its print listeners (the host
+        // program's console), each of which can cost a run up to 5 ms a
+        // time; the debugger reads the XML trace instead. Commands need the
+        // text, so it is off only while a run goes on, and back on for any
+        // command sent meanwhile (the kernel runs it between steps).
+        if !is_run_line(command) {
+            let quiet = self.inner.quiet_run.lock().unwrap();
+            if !*quiet {
+                drop(quiet);
+                return self.execute_line(agent, command);
+            }
+            let _ = self.execute_line(agent, "output callbacks on");
+            let result = self.execute_line(agent, command);
+            let _ = self.execute_line(agent, "output callbacks off");
+            return result;
+        }
+        {
+            let mut quiet = self.inner.quiet_run.lock().unwrap();
+            let _ = self.execute_line(agent, "output callbacks off");
+            *quiet = true;
+        }
+        let result = self.execute_line(agent, command);
+        {
+            let mut quiet = self.inner.quiet_run.lock().unwrap();
+            let _ = self.execute_line(agent, "output callbacks on");
+            *quiet = false;
+        }
+        result
+    }
+
+    /// Sent as it is, even mid-run with the text output off: it needs no
+    /// output, and a breakpoint's stop should land as soon as it can.
+    fn stop(&self, agent: &str) -> Result<(), AdapterError> {
+        self.execute_line(agent, "stop-soar").map(|_| ())
+    }
+
+    /// Sends `stop-soar` without waiting for the answer, so it can be sent
+    /// while a trace event is handled.
+    fn request_stop(&self, agent: &str) -> bool {
+        if self.inner.check_open().is_err() {
+            return false;
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, _rx) = mpsc::channel();
+        self.inner.pending.lock().unwrap().insert(id, tx);
+        let xml = xml::call(
+            id,
+            "cmdline",
+            true,
+            &[("agent", agent), ("line", "stop-soar")],
+        );
+        if self.inner.send(&xml).is_err() {
+            self.inner.pending.lock().unwrap().remove(&id);
+            return false;
+        }
+        true
+    }
+
+    fn set_precise_stops(&self, on: bool) {
+        self.inner.hold_acks.store(on, Ordering::SeqCst);
     }
 
     fn decision_count(&self, agent: &str) -> Result<u64, AdapterError> {
@@ -448,9 +588,24 @@ impl KernelAdapter for SmlAdapter {
             .map(|_| ())
     }
 
+    /// The XML trace stays registered: with every trace setting off it
+    /// carries only the agent's own printing (`write`) and messages.
+    fn set_fast(&self, on: bool) -> Result<(), AdapterError> {
+        self.inner.fast.store(on, Ordering::SeqCst);
+        self.inner.set_interrupt_check_rate();
+        Ok(())
+    }
+
     fn disconnect(&self) {
         self.inner.close("closed by the debugger");
     }
+}
+
+/// Whether a command line runs the agent.
+fn is_run_line(line: &str) -> bool {
+    line.split_whitespace()
+        .next()
+        .is_some_and(|t| matches!(t, "run" | "r" | "step" | "s" | "d" | "e"))
 }
 
 /// Soar's `smlPhase` number as the debugger's phase name.

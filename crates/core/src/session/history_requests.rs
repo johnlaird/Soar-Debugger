@@ -7,6 +7,7 @@
 //! | `soar/state` `{threadId, decision}` | working memory and the goal stack as they were at the end of an earlier decision, with that decision's changes marked |
 //! | `soar/state` `{threadId, marks: "decision"}` | working memory now, marking the changes of the latest decision rather than those since the previous stop |
 //! | `soar/setRecording` `{recording?, directory?}` | turns recording on or off, or moves new history files |
+//! | `soar/setFast` `{fast}` | Fast Execution: no kernel trace, history, breakpoints or per-stop sampling |
 //! | `soar/setBreakpoints` `{breakpoints}` | replaces the conditional breakpoints (see [`crate::breakpoints`]) |
 //! | `soar/breakpoints` | the breakpoints with their hit counts |
 //! | `soar/rerunTo` `{threadId, decision}` | `init-soar`, then runs to the decision (exact only for a deterministic environment) |
@@ -18,6 +19,7 @@ use crate::adapter::{RunRequest, RunUnit};
 use crate::breakpoints::Breakpoint;
 use crate::protocol::Request;
 use crate::state::{Snapshot, WmView};
+use crate::trace::{TraceItem, TraceKind};
 
 /// The most decisions one `soar/history` request returns.
 const MAX_DECISIONS: u64 = 5_000;
@@ -46,6 +48,7 @@ impl Session {
         Some(match req.command.as_str() {
             "soar/history" => self.history(req),
             "soar/setRecording" => self.set_recording(req),
+            "soar/setFast" => self.set_fast(req),
             "soar/setBreakpoints" => self.set_breakpoints(req),
             "soar/breakpoints" => {
                 let state = self.shared.state.lock().unwrap();
@@ -60,7 +63,7 @@ impl Session {
         let (id, _) = self.agent_arg(req)?;
         let args = &req.arguments;
         let mut state = self.shared.state.lock().unwrap();
-        let recording = state.recording();
+        let (recording, fast) = (!state.not_recording, state.fast);
         let thread = state.thread(id).ok_or("no such thread")?;
         let h = &thread.history;
         let (first, last) = h.range().unwrap_or((0, 0));
@@ -82,6 +85,7 @@ impl Session {
         };
         Ok(json!({
             "recording": recording,
+            "fast": fast,
             "path": h.path(),
             "size": h.size(),
             "error": h.error(),
@@ -127,7 +131,7 @@ impl Session {
                 Some(on) => {
                     let was = state.recording();
                     state.not_recording = !on;
-                    on && !was
+                    state.recording() && !was
                 }
                 None => false,
             }
@@ -144,9 +148,56 @@ impl Session {
         }
         let state = self.shared.state.lock().unwrap();
         Ok(json!({
-            "recording": state.recording(),
+            "recording": !state.not_recording,
             "directory": state.history_dir(),
         }))
+    }
+
+    /// Turns Fast Execution on or off. On, the kernel traces nothing and
+    /// sends no trace events; the history, breakpoints and per-stop
+    /// sampling pause. Off, the user's trace settings come back and, when
+    /// recording, a keyframe starts the history again.
+    fn set_fast(&self, req: &Request) -> Outcome {
+        let on = req
+            .arguments
+            .get("fast")
+            .and_then(Value::as_bool)
+            .ok_or("soar/setFast needs fast")?;
+        let (adapter, changed, agents) = {
+            let mut state = self.shared.state.lock().unwrap();
+            let changed = state.fast != on;
+            state.fast = on;
+            let agents: Vec<String> = state.threads.iter().map(|t| t.name.clone()).collect();
+            (state.adapter.clone(), changed, agents)
+        };
+        if let Some(adapter) = &adapter {
+            adapter.set_fast(on).map_err(|e| e.to_string())?;
+        }
+        self.shared.apply_trace_settings();
+        if changed {
+            let note = if on {
+                "Fast Execution on: no trace, timeline or breakpoints until it is turned off."
+            } else {
+                "Fast Execution off."
+            };
+            let recording = {
+                let mut state = self.shared.state.lock().unwrap();
+                for t in &mut state.threads {
+                    t.trace.push(TraceItem::new(TraceKind::Output, note));
+                    t.dirty = true;
+                    // Commands run meanwhile may have changed working memory.
+                    t.wm_dirty = true;
+                }
+                state.recording()
+            };
+            if recording {
+                for agent in &agents {
+                    let _ = self.shared.refresh_state(agent);
+                }
+            }
+            self.shared.flush_trace_events();
+        }
+        Ok(json!({ "fast": on }))
     }
 
     fn set_breakpoints(&self, req: &Request) -> Outcome {
