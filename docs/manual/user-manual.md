@@ -66,7 +66,7 @@ The toolbar runs across the top. It has:
 - **Appearance**, to change colours and fonts (below);
 - **Disconnect**.
 
-In the Run layout, the left column holds the goal stack and the task panel; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector and the preferences; the footer holds the breakpoints and the decision timeline.
+In the Run layout, the left column holds the goal stack and the task panel; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector, the preferences and the rule matches; the footer holds the breakpoints and the decision timeline.
 
 **Appearance.** The **Appearance** menu (also on the connect panel) sets:
 
@@ -111,7 +111,7 @@ Paths with spaces and Windows paths are handled for you: the debugger passes the
 
 The buttons are kept between sessions.
 
-**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing, or fold any line by hand. The kind filters (decisions, phases, firings, working-memory changes, preferences, print output, messages, commands) change what is shown, not what is recorded. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name shows the rule. A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
+**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing, or fold any line by hand. The kind filters (decisions, phases, firings, working-memory changes, preferences, print output, messages, commands) change what is shown, not what is recorded. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name shows its matches in the **Rule matches** tab (section 7). A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
 
 ## 7. Goal stack, working memory and preferences
 
@@ -120,6 +120,8 @@ The buttons are kept between sessions.
 **Working-memory inspector.** Working memory as a tree you expand in place, or as a graph around the selected identifier. WMEs added in the last decision are marked green; removed ones are struck through in red. Each WME shows its support (o- or i-) and the rule that made it. You can pin identifiers (such as the input link) so they stay in view, filter by attribute, and search with a pattern such as `(<s> ^desired.object <o>)`.
 
 **Preferences.** Every candidate operator with its preferences (acceptable, best, better, indifferent, reject, numeric) and the rules that made them, so a tie or a conflict shows its cause.
+
+**Rule matches.** The third inspector tab shows how the selected rule matches now. Pick a rule by clicking its name in the trace, the inspector or the preferences, or type its name. If it matches, one instantiation is shown whole, each condition beside the WME that matched it, with ◀ ▶ to page through the others ("Instantiation 2 of 4"). If it doesn't match, a partial match shows each condition matched so far and the condition where matching stops (highlighted); a blocked negation says so. Click an identifier to show it in working memory. **Open in Rules** opens the rule in the Rules layout. Matches are read from the kernel at each stop, so while looking back at an earlier decision they still show the present.
 
 ## 8. The task panel and its conventions file
 
@@ -213,6 +215,8 @@ The **Rules** layout answers "why didn't this rule fire?".
 
 **The timeline** in the footer has one column per decision, with lanes for each level of the goal stack (operators, impasses as markers, substates as bars), marks for breakpoint hits, output and errors, and a density lane showing where the agent works hardest.
 
+**The phase strip** beside the timeline's title shows the five phases of Soar's decision cycle (Input, Propose, Decide, Apply, Output) and marks with ▶ the phase the agent will run next. Propose and Apply are the elaboration phases, where rules fire in waves until quiescence. A run by decisions stops before Apply (Soar's default stop phase); **Step phase** moves the mark one phase on. Hover over a phase for what happens in it.
+
 **Looking back.** Click an earlier decision on the timeline. Every view (trace, goal stack, task panel, inspector) shows the agent as it was then, rebuilt from the history; a bar says which decision you are looking at, with buttons to move between decisions and to return to now. With CSoar, **Re-run to here (init-soar)** runs the agent again from the start to that decision.
 
 **Breakpoints.** In the breakpoints panel, **+ Add** stops the agent on: a decision number, an operator being selected, a rule firing, a WME pattern appearing or disappearing, an impasse, output, input, or an operator repeating. Breakpoints are kept between sessions.
@@ -235,7 +239,7 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 - **Episodic memory:** stored episodes, and their working memory.
 - **Reinforcement learning:** RL rules and their values, with a chart of how the values change over decisions.
 - **Chunking:** learned chunks and their explanations. Explanations exist only for chunks learned after **Record explanations of new chunks** is on (Soar's `explain all on`), so turn it on before running.
-- **Statistics:** decision and firing counts, firings per rule, and **Save run summary**, which saves a labelled summary of the run so runs can be compared.
+- **Statistics:** decision and firing counts, time per phase, graphs of working-memory size and of rule firings per decision over the recorded decisions, firings per rule, and **Save run summary**, which saves a labelled summary of the run so runs can be compared.
 
 ## 13. Where the debugger keeps things
 

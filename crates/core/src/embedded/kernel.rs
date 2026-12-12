@@ -44,14 +44,39 @@ struct Shared {
     agents: Mutex<Vec<String>>,
     /// Each agent's decision count.
     decisions: Mutex<HashMap<String, u64>>,
+    /// The phase each agent will run next.
+    phases: Mutex<HashMap<String, &'static str>>,
 }
 
 impl Shared {
+    /// Records where `a` is: its decision count and the phase it runs next.
+    fn note(&self, name: &str, a: &Agent) {
+        self.decisions
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), a.dec_phases);
+        self.phases
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), phase_name(a.pos()));
+    }
+
     fn emit(&self, event: KernelEvent) {
         let listener = self.listener.lock().unwrap().clone();
         if let Some(l) = listener {
             l(event);
         }
+    }
+}
+
+/// The debugger's name for a kernel phase.
+fn phase_name(p: RunPos) -> &'static str {
+    match p {
+        RunPos::Input => "input",
+        RunPos::Propose => "propose",
+        RunPos::Decision => "decide",
+        RunPos::Apply => "apply",
+        RunPos::Output => "output",
     }
 }
 
@@ -70,6 +95,7 @@ impl EmbeddedAdapter {
             running: AtomicBool::new(false),
             agents: Mutex::new(Vec::new()),
             decisions: Mutex::new(HashMap::new()),
+            phases: Mutex::new(HashMap::new()),
         });
         let (tx, rx) = mpsc::channel();
         {
@@ -157,6 +183,11 @@ impl KernelAdapter for EmbeddedAdapter {
             .get(agent)
             .copied()
             .unwrap_or(0))
+    }
+
+    fn current_phase(&self, agent: &str) -> Result<Option<&'static str>, AdapterError> {
+        self.check(agent)?;
+        Ok(self.shared.phases.lock().unwrap().get(agent).copied())
     }
 
     fn create_agent(&self, name: &str) -> Result<(), AdapterError> {
@@ -327,11 +358,7 @@ impl Worker {
             quiet,
         });
         self.shared.agents.lock().unwrap().push(name.to_owned());
-        self.shared
-            .decisions
-            .lock()
-            .unwrap()
-            .insert(name.to_owned(), 0);
+        self.shared.note(name, &self.slots.last().unwrap().agent);
         self.shared.emit(KernelEvent::AgentCreated(name.to_owned()));
         Ok(())
     }
@@ -357,11 +384,7 @@ impl Worker {
         } else if !is_run_line(line) && !history::is_read_only(line) {
             slot.snaps.borrow_mut().dirty = true;
         }
-        shared
-            .decisions
-            .lock()
-            .unwrap()
-            .insert(name.to_owned(), slot.agent.dec_phases);
+        shared.note(name, &slot.agent);
         Ok(if err {
             CommandOutput::error(text)
         } else {
@@ -411,11 +434,7 @@ impl Worker {
         slot.agent.xml_msgs.clear();
         slot.quiet.set(false);
         let reached = slot.agent.dec_phases;
-        shared
-            .decisions
-            .lock()
-            .unwrap()
-            .insert(name.to_owned(), reached);
+        shared.note(name, &slot.agent);
         if reached != d {
             return Err(AdapterError::Command(format!(
                 "replay from decision {from} stopped at {reached}, not {d}"
@@ -453,18 +472,17 @@ fn run_hook(
             RunEv::Interrupt => {}
             RunEv::AfterOutput => {
                 flush_xml(a, &name, &shared, silent);
-                shared
-                    .decisions
-                    .lock()
-                    .unwrap()
-                    .insert(name.clone(), a.dec_phases);
+                shared.note(&name, a);
                 let mut s = snaps.borrow_mut();
                 let every = s.policy.every.max(1);
                 if a.dec_phases % every == 0 && !s.has(a.dec_phases) {
                     s.take(a);
                 }
             }
-            RunEv::End => flush_xml(a, &name, &shared, silent),
+            RunEv::End => {
+                flush_xml(a, &name, &shared, silent);
+                shared.note(&name, a);
+            }
             RunEv::Reinit => {
                 a.xml_flush();
                 flush_xml(a, &name, &shared, silent);
@@ -572,6 +590,18 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
             .filter_map(|i| i.decision)
             .collect();
         assert_eq!(decisions, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn reports_the_phase_it_runs_next() {
+        let (a, _) = adapter(10);
+        assert_eq!(a.current_phase("soar").unwrap(), Some("input"));
+        a.execute("soar", "run -p 1").unwrap();
+        assert_eq!(a.current_phase("soar").unwrap(), Some("propose"));
+        a.execute("soar", "run -p 1").unwrap();
+        assert_eq!(a.current_phase("soar").unwrap(), Some("decide"));
+        a.execute("soar", "run -d 2").unwrap();
+        assert_eq!(a.current_phase("soar").unwrap(), Some("apply"));
     }
 
     #[test]

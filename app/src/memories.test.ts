@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DecisionRecord } from "./history";
-import { compareRuns, ltiLinks, memoryKind, retrievedEpisode, rlLines, wmeLines, wmSizeLine, type RunSummary, type Stats } from "./memories";
+import { compareRuns, firingsLine, ltiLinks, memoryKind, retrievedEpisode, rlLines, wmeLines, wmSizeLine, type RunSummary, type Stats } from "./memories";
 
 const rec = (decision: number, extra: Partial<DecisionRecord> = {}): DecisionRecord => ({
   decision,
@@ -24,6 +24,7 @@ describe("memories", () => {
   it("finds WM sizes and memory marks in the history", () => {
     const records = [rec(1, { wmSize: 10, memory: ["smem query"] }), rec(2), rec(3, { wmSize: 12, memory: ["smem success", "epmem query"] })];
     expect(wmSizeLine(records)).toEqual([{ x: 1, y: 10 }, { x: 3, y: 12 }]);
+    expect(firingsLine(records).map((p) => p.x)).toEqual([1, 2, 3]);
     expect(memoryKind(records[0]!.memory!)).toBe("smem");
     expect(memoryKind(records[2]!.memory!)).toBe("both");
   });

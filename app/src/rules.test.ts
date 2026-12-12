@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterRules, firingsByDecision, groupByFile, matchSummary, namedVariables, type Matches, type RuleInfo } from "./rules";
+import { alignMatch, shownMatches, filterRules, firingsByDecision, groupByFile, matchSummary, namedVariables, type Matches, type RuleInfo } from "./rules";
 
 const rules: RuleInfo[] = [
   { name: "a*propose*x", kind: "user", role: "propose", file: "/p/a.soar", line: 9, firings: 3 },
@@ -39,6 +39,41 @@ describe("rules", () => {
     };
     expect(matchSummary(m)).toBe("Does not match: condition 2 is blocked: working memory has what it tests for.");
     expect(matchSummary({ ...m, complete: 2 })).toBe("Matches now: 2 instantiations.");
+  });
+
+  it("lines a match's WMEs up with the conditions", () => {
+    const w = (id: string, attr: string, value: string, timetag: number) => ({ id, attr, value, timetag });
+    const m: Matches = {
+      complete: 0,
+      matched: 2,
+      total: 3,
+      instantiations: [],
+      conditions: [
+        { kind: "condition", text: "(state <s> ^jug <j>)", count: 2, depth: 0 },
+        { kind: "condition", text: "(<s> -^done)", count: 2, depth: 0, negated: true },
+        {
+          kind: "condition",
+          text: "(<j> ^empty 0)",
+          count: 0,
+          failing: true,
+          depth: 0,
+          left: [[w("S1", "jug", "J1", 5)], [w("S1", "jug", "J2", 6)]],
+        },
+      ],
+    };
+    const shown = shownMatches(m);
+    expect(shown.complete).toBe(false);
+    expect(shown.tokens).toHaveLength(2);
+    const rows = alignMatch(m, shown.tokens[1]!, shown.failing)!;
+    expect(rows.map((r) => [r.wme?.value, r.failing ?? false])).toEqual([
+      ["J2", false],
+      [undefined, false],
+      [undefined, true],
+    ]);
+    const complete = { ...m, complete: 1, instantiations: [{ wmes: [w("S1", "jug", "J1", 5), w("J1", "empty", "0", 7)], bindings: {} }] };
+    expect(shownMatches(complete).complete).toBe(true);
+    expect(alignMatch(complete, complete.instantiations[0]!.wmes)!.map((r) => r.wme?.timetag)).toEqual([5, undefined, 7]);
+    expect(alignMatch(complete, [])).toBeNull();
   });
 
   it("hides Soar's own variables and counts firings per decision", () => {

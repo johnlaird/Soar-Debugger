@@ -51,6 +51,8 @@ export function App({ transport }: { transport: Transport }) {
   const [current, setCurrent] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [decisions, setDecisions] = useState<Record<string, number>>({});
+  /** The phase each thread runs next, from the last stop. */
+  const [phases, setPhases] = useState<Record<string, string>>({});
   const [versions, setVersions] = useState<Record<number, number>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const queue = useRef<{ threadId: number; command: string }[]>([]);
@@ -69,6 +71,9 @@ export function App({ transport }: { transport: Transport }) {
     setOpenRule((o) => ({ name, n: (o?.n ?? 0) + 1 }));
     setLayout("rules");
   }, []);
+  // The rule whose matches the Run layout's Rule matches tab shows.
+  const [matchRule, setMatchRule] = useState<{ name: string; n: number } | undefined>(undefined);
+  const showMatches = useCallback((name: string) => setMatchRule((o) => ({ name, n: (o?.n ?? 0) + 1 })), []);
   // Stage 4: looking back at an earlier decision, and breakpoint hits.
   const [viewing, setViewing] = useState<number | null>(null);
   const [marksPerDecision, setMarksPerDecision] = useState(false);
@@ -138,8 +143,11 @@ export function App({ transport }: { transport: Transport }) {
         case "stopped": {
           setRunning(false);
           flushQueue();
-          const soar = body.soar as { decisions?: Record<string, number>; hits?: Hit[] } | undefined;
+          const soar = body.soar as
+            | { decisions?: Record<string, number>; phases?: Record<string, string>; hits?: Hit[] }
+            | undefined;
           if (soar?.decisions) setDecisions(soar.decisions);
+          setPhases(soar?.phases ?? {});
           setViewing(null);
           const hit = soar?.hits?.[0];
           if (hit) {
@@ -537,7 +545,7 @@ export function App({ transport }: { transport: Transport }) {
               threadId={current}
               version={versions[current] ?? 0}
               onCommand={runCommand}
-              onRule={showRule}
+              onRule={showMatches}
               onNotice={setNotice}
               onSelectId={(id) => setSelection({ id })}
               selectedId={selection.id}
@@ -566,7 +574,10 @@ export function App({ transport }: { transport: Transport }) {
             index={wm}
             selection={selection}
             onSelect={setSelection}
-            onRule={showRule}
+            onRule={showMatches}
+            version={stateTick.n}
+            matchRule={matchRule}
+            onOpenInRules={showRule}
           />
         )}
       </aside>
@@ -584,6 +595,7 @@ export function App({ transport }: { transport: Transport }) {
               onView={lookBack}
               marksPerDecision={marksPerDecision}
               onMarksPerDecision={setMarksPerDecision}
+              phase={running ? undefined : phases[String(current)]}
             />
             <BreakpointsPanel
               client={client}

@@ -1466,12 +1466,19 @@ impl Shared {
             )
         };
         let mut decisions = serde_json::Map::new();
+        let mut phases = serde_json::Map::new();
         for (id, name, from_trace) in &agents {
             let n = adapter
                 .as_ref()
                 .and_then(|a| a.decision_count(name).ok())
                 .unwrap_or(*from_trace);
             decisions.insert(id.to_string(), json!(n));
+            if let Some(p) = adapter
+                .as_ref()
+                .and_then(|a| a.current_phase(name).ok().flatten())
+            {
+                phases.insert(id.to_string(), json!(p));
+            }
         }
         let read_state = {
             let state = self.state.lock().unwrap();
@@ -1498,7 +1505,7 @@ impl Shared {
             "reason": reason,
             "threadId": first,
             "allThreadsStopped": true,
-            "soar": { "decisions": decisions },
+            "soar": { "decisions": decisions, "phases": phases },
         });
         if !hits.is_empty() {
             body["reason"] = json!("breakpoint");
@@ -1786,6 +1793,7 @@ mod tests {
         h.ok("soar/run", json!({"unit": "decision", "count": 3}));
         let stopped = h.wait_event("stopped");
         assert_eq!(stopped["soar"]["decisions"]["1"], 3);
+        assert_eq!(stopped["soar"]["phases"]["1"], "apply");
         let changed = h.wait_event("soar/traceChanged");
         assert_eq!(changed["threadId"], 1);
 

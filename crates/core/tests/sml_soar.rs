@@ -118,6 +118,8 @@ fn soar_9_6_over_sml() {
     c.wait_event("continued", Duration::from_secs(10));
     let stopped = c.wait_event("stopped", Duration::from_secs(30));
     assert_eq!(stopped["soar"]["decisions"]["1"], 12, "{stopped}");
+    // A run by decisions stops before the apply phase.
+    assert_eq!(stopped["soar"]["phases"]["1"], "apply", "{stopped}");
 
     let decisions = c.rows(json!({"kinds": ["decision", "state"]}));
     let texts: Vec<&str> = decisions
@@ -167,6 +169,11 @@ fn soar_9_6_over_sml() {
         .map(|t| t["label"].as_str().unwrap())
         .collect();
     assert!(labels.contains(&"water-jug*apply*fill"), "{labels:?}");
+
+    // One phase step runs the apply phase; output comes next.
+    c.ok("stepIn", json!({}));
+    let stopped = c.wait_event("stopped", Duration::from_secs(30));
+    assert_eq!(stopped["soar"]["phases"]["1"], "output", "{stopped}");
 
     // Run without a limit, then stop it.
     c.ok("evaluate", json!({"expression": "watch 1"}));

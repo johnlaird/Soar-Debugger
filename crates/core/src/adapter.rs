@@ -158,6 +158,12 @@ pub trait KernelAdapter: Send + Sync {
     /// The agent's decision count.
     fn decision_count(&self, agent: &str) -> Result<u64, AdapterError>;
 
+    /// The phase the agent will run next (`input`, `propose`, `decide`,
+    /// `apply` or `output`), when the kernel can say.
+    fn current_phase(&self, _agent: &str) -> Result<Option<&'static str>, AdapterError> {
+        Ok(None)
+    }
+
     /// Creates a new agent in the kernel.
     fn create_agent(&self, name: &str) -> Result<(), AdapterError>;
 
@@ -595,6 +601,15 @@ impl KernelAdapter for FakeKernel {
     fn decision_count(&self, agent: &str) -> Result<u64, AdapterError> {
         self.check(agent)?;
         Ok(self.state.lock().unwrap().decisions[agent])
+    }
+
+    /// Like Soar, which stops a run before the apply phase.
+    fn current_phase(&self, agent: &str) -> Result<Option<&'static str>, AdapterError> {
+        Ok(Some(if self.decision_count(agent)? == 0 {
+            "input"
+        } else {
+            "apply"
+        }))
     }
 
     fn create_agent(&self, name: &str) -> Result<(), AdapterError> {

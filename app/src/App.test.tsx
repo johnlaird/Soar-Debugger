@@ -89,7 +89,7 @@ function fakeCore(): FakeCore {
           setTimeout(() => {
             core.emit("continued", { threadId: 1 });
             core.emit("soar/traceChanged", { threadId: 1, length: records.length });
-            core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions } } });
+            core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions }, phases: { "1": "apply" } } });
           }, 0);
           return [ok()];
         }
@@ -503,6 +503,12 @@ describe("App", () => {
     const inspector = screen.getByRole("region", { name: "Inspector" });
     await waitFor(() => expect(inspector.textContent).toContain("fake*propose*wait"));
     fireEvent.click(within(inspector).getByText("fake*propose*wait"));
+    // The Run layout's Rule matches tab shows one match whole.
+    await waitFor(() => expect(inspector.textContent).toContain("Matches now: 1 instantiation."));
+    expect(within(inspector).getByRole("tab", { name: "Rule matches" }).getAttribute("aria-selected")).toBe("true");
+    expect(inspector.textContent).toContain("Instantiation 1 of 1");
+    expect(inspector.querySelector(".match-rows")!.textContent).toContain("^jug J1");
+    fireEvent.click(within(inspector).getByRole("button", { name: "Open in Rules" }));
     const view = await screen.findByRole("region", { name: "Rule view" });
     await waitFor(() => expect(view.textContent).toContain("Matches now: 1 instantiation."));
     const bindings = screen.getByRole("region", { name: "Instantiations" });
@@ -526,6 +532,8 @@ describe("App", () => {
     await screen.findByText("Decision 3");
     const timeline = screen.getByRole("region", { name: "Decision timeline" });
     await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(3));
+    // Where the agent is in its decision cycle.
+    expect(within(timeline).getByRole("list", { name: "Stopped before the apply phase" })).not.toBeNull();
     expect(timeline.querySelector(".output-mark")).not.toBeNull();
     expect(timeline.querySelector(".hit-mark")).not.toBeNull();
 

@@ -2002,3 +2002,60 @@ textarea:focus-visible {
 .connect .host-row button {
   align-self: flex-end;
 }
+
+/* Where the agent is in its decision cycle (timeline header). */
+.phase-strip {
+  display: inline-flex;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.phase-strip li {
+  padding: 1px 7px;
+  border: 1px solid #d0d7de;
+  border-radius: 10px;
+  color: #57606a;
+  background: #f6f8fa;
+}
+
+.phase-strip li.next {
+  border-color: #54aeff;
+  background: #ddf4ff;
+  color: #0969da;
+  font-weight: 600;
+}
+
+/* Rule matches tab (Run layout inspector). */
+.rule-matches {
+  overflow: auto;
+}
+
+.rule-matches-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0 2px;
+}
+
+.rule-matches-head strong {
+  overflow-wrap: anywhere;
+}
+
+.rule-matches .pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.rule-matches .match-rows td {
+  vertical-align: top;
+}
+
+.rule-matches .match-rows tr.failing td {
+  background: #fff1e5;
+}

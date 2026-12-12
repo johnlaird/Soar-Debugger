@@ -181,6 +181,46 @@ export function matchSummary(m: Matches): string {
   return `Does not match: condition ${number ?? "?"} ${what}.${closest}`;
 }
 
+/** A condition beside the WME that matched it, in one match shown whole. */
+export interface MatchedRow {
+  condition: MatchCondition;
+  /** The WME that matched a positive condition. */
+  wme?: Wme;
+  /** The condition after the last one matched (a partial match). */
+  failing?: boolean;
+}
+
+/**
+ * Pairs a match's WMEs with the rule's conditions: positive top-level
+ * conditions take the WMEs in order (Soar prints both in rete order, and a
+ * token has no WMEs for negations). For a partial match, `wmes` match the
+ * conditions before `upTo`, which is shown as where matching stops. Null when
+ * the WMEs and conditions don't line up.
+ */
+export function alignMatch(m: Matches, wmes: Wme[], upTo?: MatchCondition): MatchedRow[] | null {
+  const end = upTo ? m.conditions.indexOf(upTo) : m.conditions.length;
+  if (end < 0) return null;
+  const shown = m.conditions.slice(0, end);
+  const positive = shown.filter((c) => c.depth === 0 && c.kind === "condition" && !c.negated);
+  if (positive.length !== wmes.length) return null;
+  let next = 0;
+  const rows: MatchedRow[] = shown.map((c) =>
+    c.depth === 0 && c.kind === "condition" && !c.negated ? { condition: c, wme: wmes[next++] } : { condition: c },
+  );
+  if (upTo) rows.push({ condition: upTo, failing: true });
+  return rows;
+}
+
+/**
+ * The matches one can show whole: each complete instantiation, or, when
+ * there is none, the partial matches that reach the failing condition.
+ */
+export function shownMatches(m: Matches): { complete: boolean; tokens: Wme[][]; failing?: MatchCondition } {
+  if (m.instantiations.length > 0) return { complete: true, tokens: m.instantiations.map((i) => i.wmes) };
+  const failing = failingCondition(m);
+  return { complete: false, tokens: failing?.left ?? [], failing };
+}
+
 /** Variables a person wrote, without those Soar names itself (`<e*1>`). */
 export function namedVariables(insts: Instantiation[]): string[] {
   const vars = new Set<string>();

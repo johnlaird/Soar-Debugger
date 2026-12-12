@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { pickPath } from "./files";
 import type { CoreClient } from "./protocol";
+import { RuleMatches } from "./RuleMatches";
 import {
   isIdentifier,
   matchPattern,
@@ -206,7 +207,7 @@ export function TaskPanel({
 
 // ---- Inspector ----
 
-type Tab = "wm" | "prefs";
+type Tab = "wm" | "prefs" | "matches";
 
 export function Inspector({
   client,
@@ -215,16 +216,30 @@ export function Inspector({
   selection,
   onSelect,
   onRule,
+  version,
+  matchRule,
+  onOpenInRules,
 }: {
   client: CoreClient;
   threadId: number;
   index: WmIndex | null;
   selection: Selection;
   onSelect: Select;
-  /** Opens a rule in the rule view. */
+  /** Shows a rule's matches in the Rule matches tab. */
   onRule: (rule: string) => void;
+  /** Changes at every stop. */
+  version: number;
+  /** The rule whose matches are shown; `n` changes each time one is picked. */
+  matchRule?: { name: string; n: number };
+  onOpenInRules: (rule: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>("wm");
+  // Picking a rule (in the trace, or here) opens its matches.
+  const [seenRule, setSeenRule] = useState(matchRule?.n);
+  if (matchRule?.n !== seenRule) {
+    setSeenRule(matchRule?.n);
+    if (matchRule) setTab("matches");
+  }
   // Clicking an operator in the goal stack opens its preferences.
   const [seenPref, setSeenPref] = useState(selection.prefState);
   if (selection.prefState !== seenPref) {
@@ -241,8 +256,21 @@ export function Inspector({
         <button type="button" role="tab" aria-selected={tab === "prefs"} onClick={() => setTab("prefs")}>
           Preferences
         </button>
+        <button type="button" role="tab" aria-selected={tab === "matches"} onClick={() => setTab("matches")}>
+          Rule matches
+        </button>
       </div>
-      {!index ? (
+      {tab === "matches" ? (
+        <RuleMatches
+          client={client}
+          threadId={threadId}
+          version={version}
+          rule={matchRule?.name ?? null}
+          onRule={onRule}
+          onOpenInRules={onOpenInRules}
+          onSelectId={(id) => onSelect({ id })}
+        />
+      ) : !index ? (
         <p className="muted">Working memory is read when the agent stops.</p>
       ) : tab === "wm" ? (
         <WorkingMemory
