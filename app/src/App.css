@@ -723,39 +723,6 @@ a.id.selected,
   color: #0969da;
 }
 
-.task-section li {
-  padding: 1px 0;
-}
-
-.task-section .summary {
-  font-family: var(--mono);
-  color: #57606a;
-  font-size: calc(12 / 13 * 1rem);
-  padding-left: 12px;
-}
-
-.mark {
-  margin-left: 6px;
-  padding: 0 4px;
-  border-radius: 3px;
-  font-size: calc(11 / 13 * 1rem);
-  background: #eaeef2;
-}
-
-.mark-achieved {
-  background: #dafbe1;
-  color: #116329;
-}
-
-.task-config {
-  margin-top: 8px;
-}
-
-.task-config input {
-  width: 100%;
-  margin: 4px 0;
-}
-
 .inspector .tabs {
   display: flex;
   gap: 4px;
@@ -1303,7 +1270,7 @@ button.primary {
   align-items: center;
 }
 
-.timeline-panel .panel-head > .muted:nth-child(2) {
+.timeline-panel .panel-head > .range {
   margin-left: auto;
 }
 
@@ -2058,4 +2025,23 @@ textarea:focus-visible {
 
 .rule-matches .match-rows tr.failing td {
   background: #fff1e5;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 2px 0 8px;
+  color: #57606a;
+}
+
+.chart-legend .swatch {
+  vertical-align: middle;
+}
+
+.timeline-panel .head-label {
+  color: #57606a;
+  font-size: calc(12 / 13 * 1rem);
+  font-weight: 600;
+  margin-right: -2px;
 }

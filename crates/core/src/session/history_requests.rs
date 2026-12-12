@@ -6,7 +6,6 @@
 //! | `soar/history` `{threadId, from?, to?}` | the timeline: per-decision operators and impasses by depth, firing and change counts, output commands, errors and breakpoint hits; the goal stack entering the window; gaps where the recording disagreed with the kernel |
 //! | `soar/state` `{threadId, decision}` | working memory and the goal stack as they were at the end of an earlier decision, with that decision's changes marked |
 //! | `soar/state` `{threadId, marks: "decision"}` | working memory now, marking the changes of the latest decision rather than those since the previous stop |
-//! | `soar/taskPanel` `{threadId, decision}` | the task panel at an earlier decision |
 //! | `soar/setRecording` `{recording?, directory?}` | turns recording on or off, or moves new history files |
 //! | `soar/setBreakpoints` `{breakpoints}` | replaces the conditional breakpoints (see [`crate::breakpoints`]) |
 //! | `soar/breakpoints` | the breakpoints with their hit counts |
@@ -18,7 +17,7 @@ use super::{AgentThread, Outcome, Session};
 use crate::adapter::{RunRequest, RunUnit};
 use crate::breakpoints::Breakpoint;
 use crate::protocol::Request;
-use crate::state::{self, Snapshot, WmView};
+use crate::state::{Snapshot, WmView};
 
 /// The most decisions one `soar/history` request returns.
 const MAX_DECISIONS: u64 = 5_000;
@@ -115,14 +114,6 @@ impl Session {
         let mut body = serde_json::to_value(view).map_err(|e| e.to_string())?;
         body["lookingBack"] = json!(true);
         Ok(body)
-    }
-
-    pub(super) fn task_panel_at(&self, id: i64, d: u64) -> Outcome {
-        let mut state = self.shared.state.lock().unwrap();
-        let config = state.task_panel.clone();
-        let thread = state.thread(id).ok_or("no such thread")?;
-        let snap = thread.history.snapshot_at(d)?;
-        Ok(json!({ "sections": state::task_panel(&config, &snap.wmes, &snap.stack) }))
     }
 
     fn set_recording(&self, req: &Request) -> Outcome {

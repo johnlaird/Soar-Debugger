@@ -154,12 +154,14 @@ export function Timeline({
     <section className="panel timeline-panel" aria-label="Decision timeline">
       <div className="panel-head">
         <h2>Decision timeline</h2>
+        <span className="head-label">Phase</span>
         <PhaseStrip phase={phase} />
-        <span className="muted">
+        <span className="muted range">
           {view && view.records.length > 0
             ? `${view.from.toLocaleString()} – ${view.to.toLocaleString()}`
             : "nothing recorded yet"}
         </span>
+        <span className="head-label">Display</span>
         <select aria-label="Decisions shown" value={span} onChange={(e) => setSpan(Number(e.target.value))}>
           {SPANS.map((s) => (
             <option key={s} value={s}>
@@ -209,6 +211,9 @@ export function Timeline({
                 </text>
               </g>
             ))}
+            <text x={4} y={12} className="lane-label">
+              decision
+            </text>
             {lanes.map((d) => (
               <text key={d} x={4} y={AXIS + (d - 1) * LANE + 15} className="lane-label">
                 {d === 1 ? "top" : `depth ${d}`}

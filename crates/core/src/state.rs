@@ -1,13 +1,12 @@
 //! The agent's state as the state views show it: working memory with change
-//! marks, the goal stack, operator preferences, WME support and the task
-//! panel.
+//! marks, the goal stack, operator preferences and WME support.
 //!
 //! Everything here is read through ordinary commands (`print -i`, `print
 //! --stack`, `preferences --names`), so it works with any kernel adapter.
 //! The parsers take the commands' text output, which Soar 9.6 and Soar-Lite
 //! print in the same form.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -408,157 +407,6 @@ pub fn parse_wme_support(text: &str) -> Vec<WmeSupport> {
     out
 }
 
-// ---- Task panel ----
-
-/// What the task panel shows, read from a conventions file (JSON). The
-/// default follows the Soar library's conventions as far as they are known;
-/// the library's own conventions file replaces it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskPanelConfig {
-    pub sections: Vec<TaskSection>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskSection {
-    pub label: String,
-    /// Attribute path from a state, such as `desired` or
-    /// `io.output-link.error`.
-    pub path: String,
-    /// `top` for the top state only, `all` for every state in the stack.
-    #[serde(default = "default_scope")]
-    pub scope: String,
-    /// Attributes that mark an item, such as `achieved` or `standing`; an
-    /// item with the attribute shows the mark's label.
-    #[serde(default)]
-    pub marks: Vec<TaskMark>,
-}
-
-fn default_scope() -> String {
-    "all".to_owned()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskMark {
-    pub attribute: String,
-    pub label: String,
-}
-
-impl Default for TaskPanelConfig {
-    fn default() -> Self {
-        let mark = |a: &str| TaskMark {
-            attribute: a.to_owned(),
-            label: a.to_owned(),
-        };
-        let section = |label: &str, path: &str, scope: &str, marks: Vec<TaskMark>| TaskSection {
-            label: label.to_owned(),
-            path: path.to_owned(),
-            scope: scope.to_owned(),
-            marks,
-        };
-        Self {
-            sections: vec![
-                section(
-                    "Desireds",
-                    "desired",
-                    "all",
-                    vec![mark("achieved"), mark("standing")],
-                ),
-                section("Rejected operators", "rejected-operator", "all", vec![]),
-                section("Failed operators", "failed-operator", "all", vec![]),
-                section("Output errors", "io.output-link.error", "top", vec![]),
-                section("Stuck waits", "stuck-wait-count", "all", vec![]),
-            ],
-        }
-    }
-}
-
-/// One item the task panel shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskItem {
-    pub state: String,
-    /// The value reached by the path: an identifier or a constant.
-    pub value: String,
-    /// The item's own attributes in one line: `^jug K1 ^contents 1`.
-    pub summary: String,
-    pub marks: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskSectionView {
-    pub label: String,
-    pub items: Vec<TaskItem>,
-}
-
-/// Fills the task panel from working memory.
-pub fn task_panel(
-    config: &TaskPanelConfig,
-    wmes: &[Wme],
-    stack: &[GoalState],
-) -> Vec<TaskSectionView> {
-    let mut by_id: HashMap<&str, Vec<&Wme>> = HashMap::new();
-    for w in wmes.iter().filter(|w| !w.acceptable) {
-        by_id.entry(w.id.as_str()).or_default().push(w);
-    }
-    let follow = |from: &str, path: &str| -> Vec<String> {
-        let mut at = vec![from.to_owned()];
-        for attr in path.split('.') {
-            at = at
-                .iter()
-                .flat_map(|id| by_id.get(id.as_str()).into_iter().flatten())
-                .filter(|w| w.attr == attr)
-                .map(|w| w.value.clone())
-                .collect();
-        }
-        at
-    };
-    config
-        .sections
-        .iter()
-        .map(|s| {
-            let states: Vec<&GoalState> = if s.scope == "top" {
-                stack.iter().take(1).collect()
-            } else {
-                stack.iter().collect()
-            };
-            let mut items = Vec::new();
-            for st in states {
-                for value in follow(&st.id, &s.path) {
-                    let own = by_id.get(value.as_str());
-                    let summary = own
-                        .map(|ws| {
-                            let mut ws: Vec<&&Wme> = ws.iter().collect();
-                            ws.sort_by(|a, b| a.attr.cmp(&b.attr));
-                            ws.iter()
-                                .map(|w| format!("^{} {}", w.attr, w.value))
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .unwrap_or_default();
-                    let marks = s
-                        .marks
-                        .iter()
-                        .filter(|m| own.is_some_and(|ws| ws.iter().any(|w| w.attr == m.attribute)))
-                        .map(|m| m.label.clone())
-                        .collect();
-                    items.push(TaskItem {
-                        state: st.id.clone(),
-                        value,
-                        summary,
-                        marks,
-                    });
-                }
-            }
-            TaskSectionView {
-                label: s.label.clone(),
-                items,
-            }
-        })
-        .collect()
-}
-
 /// Children of an identifier, for DAP `variables`: attribute, value and
 /// timetag, sorted by attribute then timetag.
 pub fn children<'a>(wmes: &'a [Wme], id: &str) -> Vec<&'a Wme> {
@@ -674,30 +522,6 @@ mod tests {
         assert_eq!(v.removed.len(), 1);
         assert_eq!(v.removed[0].timetag, 2);
         assert_eq!(v.since, Some(3));
-    }
-
-    #[test]
-    fn fills_the_task_panel() {
-        let wmes = parse_wmes(
-            "(1: S1 ^desired D1)\n(2: D1 ^jug K1)\n(3: D1 ^achieved yes)\n(4: S2 ^desired D2)\n(5: D2 ^x 1)\n(6: S1 ^io I1)\n(7: I1 ^output-link I3)\n(8: I3 ^error bad-command)\n",
-        );
-        let stack = parse_stack("==>S: S1\n  ==>S: S2 (state no-change)\n");
-        let panel = task_panel(&TaskPanelConfig::default(), &wmes, &stack);
-        assert_eq!(panel[0].label, "Desireds");
-        assert_eq!(panel[0].items.len(), 2);
-        assert_eq!(panel[0].items[0].marks, vec!["achieved"]);
-        assert_eq!(panel[0].items[0].summary, "^achieved yes ^jug K1");
-        assert!(panel[0].items[1].marks.is_empty());
-        assert_eq!(panel[3].items[0].value, "bad-command");
-    }
-
-    #[test]
-    fn task_panel_config_reads_json() {
-        let c: TaskPanelConfig = serde_json::from_str(
-            r#"{"sections":[{"label":"Goals","path":"goal","marks":[{"attribute":"done","label":"done"}]}]}"#,
-        )
-        .unwrap();
-        assert_eq!(c.sections[0].scope, "all");
     }
 
     #[test]

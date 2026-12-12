@@ -1,9 +1,8 @@
-// Stage 2 views: goal stack, task panel and the inspector (working memory
+// Stage 2 views: goal stack and the inspector (working memory
 // as a tree or graph, and operator preferences). They all follow one
 // selection, shared with the trace.
 
 import { useEffect, useMemo, useState } from "react";
-import { pickPath } from "./files";
 import type { CoreClient } from "./protocol";
 import { RuleMatches } from "./RuleMatches";
 import {
@@ -13,7 +12,6 @@ import {
   type Candidate,
   type PatternHit,
   type Selection,
-  type TaskSection,
   type Wme,
   type WmeSupport,
   type WmIndex,
@@ -99,108 +97,6 @@ export function GoalStack({
           ))}
         </ol>
       )}
-    </section>
-  );
-}
-
-// ---- Task panel ----
-
-export function TaskPanel({
-  client,
-  threadId,
-  index,
-  decision,
-  selection,
-  onSelect,
-}: {
-  client: CoreClient;
-  threadId: number;
-  index: WmIndex | null;
-  /** An earlier decision to show, when looking back. */
-  decision?: number;
-  selection: Selection;
-  onSelect: Select;
-}) {
-  const [sections, setSections] = useState<TaskSection[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [path, setPath] = useState("");
-  const [configVersion, setConfigVersion] = useState(0);
-
-  useEffect(() => {
-    if (!index) return;
-    let cancelled = false;
-    client
-      .request<{ sections: TaskSection[] }>(
-        "soar/taskPanel",
-        decision === undefined ? { threadId } : { threadId, decision },
-      )
-      .then((r) => !cancelled && (setSections(r.sections), setError(null)))
-      .catch((e: unknown) => !cancelled && setError(String(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, [client, threadId, index, configVersion, decision]);
-
-  const load = (p: string | null) => {
-    client
-      .request("soar/setTaskPanelConfig", p ? { path: p } : {})
-      .then(() => setConfigVersion((v) => v + 1))
-      .catch((e: unknown) => setError(String(e)));
-  };
-
-  const shown = sections.filter((s) => s.items.length > 0);
-  return (
-    <section className="panel task-panel" aria-label="Task panel">
-      <h2>Task panel</h2>
-      {shown.length === 0 && <p className="muted">Nothing the conventions name is in working memory.</p>}
-      {shown.map((s) => (
-        <div key={s.label} className="task-section">
-          <h3>{s.label}</h3>
-          <ul>
-            {s.items.map((item, i) => (
-              <li key={i}>
-                <span className="muted">{item.state}</span>{" "}
-                <Value value={item.value} selected={selection.id} onSelect={onSelect} />
-                {item.marks.map((m) => (
-                  <span key={m} className={`mark mark-${m}`}>
-                    {m}
-                  </span>
-                ))}
-                {item.summary && <div className="summary">{item.summary}</div>}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-      <details className="task-config">
-        <summary>Conventions file</summary>
-        <input
-          aria-label="Conventions file path"
-          placeholder="/path/to/task-panel.json"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-        />
-        <button
-          type="button"
-          onClick={() =>
-            void pickPath("json", "Choose a task panel conventions file").then((p) => {
-              if (p) {
-                setPath(p);
-                load(p);
-              }
-            })
-          }
-        >
-          Browse…
-        </button>
-        <button type="button" onClick={() => load(path.trim() || null)}>
-          Load
-        </button>
-        <button type="button" onClick={() => load(null)}>
-          Default
-        </button>
-      </details>
-      {error && <p className="error">{error}</p>}
     </section>
   );
 }

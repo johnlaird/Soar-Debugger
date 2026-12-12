@@ -14,7 +14,7 @@ export interface Modules {
   smem: Module & { stats?: [string, string][] };
   epmem: Module & { episodes?: number; stats?: [string, string][] };
   rl: Module;
-  chunking: Module & { mode?: string; learned?: number; explainAll?: boolean };
+  chunking: Module & { mode?: string; learned?: number; explain?: boolean; explainAll?: boolean };
 }
 
 export type ModuleName = "smem" | "epmem" | "rl" | "chunking";
@@ -64,6 +64,8 @@ export interface RlReply {
 export interface ChunksReply {
   learned: string[];
   explained: string[];
+  /** The kernel can explain chunks (Soar-Rust and Soar-Rust-Lite cannot). */
+  explain?: boolean;
   explainAll: boolean;
 }
 
@@ -112,6 +114,46 @@ export interface RunSummary {
   reason: string;
   topRules: [string, number][];
   chunksLearned: number;
+  /** Samples taken at each stop (the live answer only, not saved summaries). */
+  series?: PerfSample[];
+}
+
+/** What the kernel's statistics said at a stop. */
+export interface PerfSample {
+  decision: number;
+  /** Kernel CPU time so far, in seconds. */
+  kernelTime: number;
+  /** Rule firings so far. */
+  firings: number;
+  /** Bytes in the rete's token memory pool, where the kernel reports it. */
+  tokenBytes?: number;
+}
+
+/** Changes between successive samples, per decision, at the later sample. */
+function perDecision(series: PerfSample[], value: (s: PerfSample) => number): Point[] {
+  const out: Point[] = [];
+  for (let i = 1; i < series.length; i++) {
+    const a = series[i - 1]!;
+    const b = series[i]!;
+    const d = b.decision - a.decision;
+    if (d > 0) out.push({ x: b.decision, y: (value(b) - value(a)) / d });
+  }
+  return out;
+}
+
+/** Kernel msec per decision between stops. */
+export function msPerDecisionLine(series: PerfSample[]): Point[] {
+  return perDecision(series, (s) => s.kernelTime * 1000);
+}
+
+/** Rule firings per decision between stops. */
+export function firingsPerStopLine(series: PerfSample[]): Point[] {
+  return perDecision(series, (s) => s.firings);
+}
+
+/** Token memory (KB) at each stop. */
+export function tokenLine(series: PerfSample[]): Point[] {
+  return series.filter((s) => s.tokenBytes !== undefined).map((s) => ({ x: s.decision, y: (s.tokenBytes ?? 0) / 1024 }));
 }
 
 export interface Point {
@@ -130,11 +172,6 @@ export function rlLines(series: RlReply["series"]): { name: string; points: Poin
     }
   }
   return [...lines.entries()].map(([name, points]) => ({ name, points }));
-}
-
-/** Working-memory size per decision from the history, where it is known. */
-export function wmSizeLine(records: DecisionRecord[]): Point[] {
-  return records.filter((r) => r.wmSize !== undefined).map((r) => ({ x: r.decision, y: r.wmSize ?? 0 }));
 }
 
 /** Rule firings per decision from the history. */

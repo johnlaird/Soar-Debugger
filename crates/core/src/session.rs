@@ -24,8 +24,7 @@
 //! working memory, with WMEs added and removed since the previous stop at
 //! an earlier decision), `soar/preferences` `{state}` (operator candidates
 //! and their preferences), `soar/wmeSupport` `{id}` (o- or i-support and
-//! the rule behind each WME of an identifier), `soar/taskPanel` and
-//! `soar/setTaskPanelConfig` `{path | config}`. The DAP requests
+//! the rule behind each WME of an identifier). The DAP requests
 //! `stackTrace`, `scopes` and `variables` show the same goal stack and
 //! working memory to any DAP client. Once a client has asked for state,
 //! working memory is read at every stop, before `stopped` is sent.
@@ -36,7 +35,7 @@
 //!
 //! Time (stage 4): `soar/history`, `soar/setRecording`,
 //! `soar/setBreakpoints`, `soar/breakpoints` and `soar/rerunTo`, and a
-//! `decision` argument to `soar/state` and `soar/taskPanel` for looking
+//! `decision` argument to `soar/state` for looking
 //! back; see [`history_requests`]. While the history is recorded the kernel
 //! traces decisions, firings and WME changes whatever the user's watch
 //! level; the visible trace keeps only what that level shows.
@@ -79,8 +78,8 @@ use crate::launch::LaunchedKernel;
 use crate::protocol::{Event, Message, Request, Response};
 use crate::sml::{DEFAULT_PORT, SmlAdapter};
 use crate::state::{
-    self, IdNumbers, Snapshot, TaskPanelConfig, WmView, parse_operator_preferences, parse_stack,
-    parse_wme_support, parse_wmes,
+    self, IdNumbers, Snapshot, WmView, parse_operator_preferences, parse_stack, parse_wme_support,
+    parse_wmes,
 };
 use crate::trace::{
     SearchBy, TraceItem, TraceKind, TraceRecord, TraceStore, ViewRow, ViewSpec, is_identifier,
@@ -184,6 +183,24 @@ struct AgentThread {
     last_run: Option<(String, bool)>,
     /// RL values sampled at stops (stage 5).
     rl_series: Vec<RlSample>,
+    /// Kernel time, firings and token memory sampled at stops, for the
+    /// Statistics graphs.
+    perf_series: Vec<PerfSample>,
+}
+
+/// What the kernel's statistics said at a stop.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PerfSample {
+    decision: u64,
+    /// Kernel CPU time so far, in seconds.
+    kernel_time: f64,
+    /// Rule firings so far.
+    firings: u64,
+    /// Bytes in the rete's token memory pool (`stats -m`), where the
+    /// kernel reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_bytes: Option<u64>,
 }
 
 /// RL rule values at a decision.
@@ -221,7 +238,6 @@ struct State {
     /// Set once a client asks for state: working memory is then read at
     /// every stop, so changes can be marked.
     watch_state: bool,
-    task_panel: TaskPanelConfig,
     /// Numbers for identifiers, for DAP `variablesReference`s.
     ids: IdNumbers,
     /// Source files of rules, remembered for rules since edited at the
@@ -268,6 +284,7 @@ impl State {
             wm_dirty: false,
             last_run: None,
             rl_series: Vec::new(),
+            perf_series: Vec::new(),
         });
         self.threads.last_mut().expect("just pushed")
     }
@@ -761,44 +778,6 @@ impl Session {
                 }
                 Ok(json!({ "id": id, "support": support }))
             }
-            "soar/taskPanel" => {
-                let (id, agent) = self.agent_arg(req)?;
-                if let Some(d) = args.get("decision").and_then(Value::as_u64) {
-                    return self.task_panel_at(id, d);
-                }
-                let have = {
-                    let mut state = self.shared.state.lock().unwrap();
-                    state.watch_state = true;
-                    state.thread(id).is_some_and(|t| t.snapshot.is_some())
-                };
-                if !have {
-                    self.shared
-                        .refresh_state(&agent)
-                        .map_err(|e| e.to_string())?;
-                }
-                let mut state = self.shared.state.lock().unwrap();
-                let config = state.task_panel.clone();
-                let thread = state.thread(id).ok_or("the agent is gone")?;
-                let snap = thread.snapshot.as_ref().ok_or("no working memory read")?;
-                Ok(json!({ "sections": state::task_panel(&config, &snap.wmes, &snap.stack) }))
-            }
-            "soar/setTaskPanelConfig" => {
-                let config = match (args.get("path").and_then(Value::as_str), args.get("config")) {
-                    (Some(path), _) => {
-                        let text = std::fs::read_to_string(path)
-                            .map_err(|e| format!("could not read {path}: {e}"))?;
-                        serde_json::from_str(&text)
-                            .map_err(|e| format!("{path} is not a task panel file: {e}"))?
-                    }
-                    (None, Some(config)) if !config.is_null() => {
-                        serde_json::from_value(config.clone()).map_err(|e| e.to_string())?
-                    }
-                    _ => TaskPanelConfig::default(),
-                };
-                let body = serde_json::to_value(&config).map_err(|e| e.to_string())?;
-                self.shared.state.lock().unwrap().task_panel = config;
-                Ok(body)
-            }
             "stackTrace" => {
                 let (id, agent) = self.agent_arg(req)?;
                 let have = self
@@ -1028,6 +1007,7 @@ impl Session {
                 thread.snapshot = None;
                 thread.previous = None;
                 thread.rl_series.clear();
+                thread.perf_series.clear();
                 thread.last_run = None;
             }
             if recording {
@@ -1520,10 +1500,11 @@ impl Shared {
                 }
             }
         }
+        let names: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
         if self.state.lock().unwrap().rl_watch {
-            let names: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
             self.sample_rl(&names);
         }
+        self.sample_perf(&names);
         self.flush_trace_events();
         let first = agents.first().map_or(1, |a| a.0);
         let hits = std::mem::take(&mut self.state.lock().unwrap().hits);
@@ -2249,8 +2230,6 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
         let now = h.ok("soar/state", json!({"marks": "decision"}));
         assert_eq!(now["since"], 4);
         assert_eq!(now["removed"].as_array().unwrap().len(), 3);
-        let panel = h.ok("soar/taskPanel", json!({"decision": 2}));
-        assert!(panel["sections"].is_array());
 
         // A breakpoint at decision 8 stops a run there.
         let set = h.ok(
@@ -2291,28 +2270,6 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
             out["result"].as_str().unwrap().contains("off   -w, --wmes"),
             "{out}"
         );
-    }
-
-    #[test]
-    fn task_panel_follows_its_configuration() {
-        let mut h = Harness::new();
-        let panel = h.ok("soar/taskPanel", json!({}));
-        assert_eq!(panel["sections"][0]["label"], "Desireds");
-        h.ok(
-            "soar/setTaskPanelConfig",
-            json!({"config": {"sections": [{"label": "IO", "path": "io", "scope": "top"}]}}),
-        );
-        let panel = h.ok("soar/taskPanel", json!({}));
-        assert_eq!(panel["sections"][0]["items"][0]["value"], "I1");
-        assert_eq!(
-            panel["sections"][0]["items"][0]["summary"],
-            "^input-link I2 ^output-link I3"
-        );
-        let missing = h.request(
-            "soar/setTaskPanelConfig",
-            json!({"path": "/no/such/file.json"}),
-        );
-        assert!(!response(&missing[0]).success);
     }
 
     #[test]

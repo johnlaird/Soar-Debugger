@@ -13,7 +13,7 @@ What the design adds over the current Java debugger:
 - **Change-aware working memory.** WMEs added or removed in the last decision are marked, and any identifier can be shown as a tree or a graph.
 - **Explanations.** For each rule, which conditions match and which do not; for each operator, the preferences behind its selection or the impasse.
 - **A decision timeline with history.** The debugger records each decision's changes, so a past decision's state can be inspected after the agent has moved on; conditional breakpoints stop on operators, WME patterns, impasses or rule firings.
-- **Views for the library conventions.** A task panel shows desireds and their achievement, and failed or rejected operators.
+- **Views for the library conventions.** A task panel shows desireds and their achievement, and failed or rejected operators. *Deferred (12 December 2026): the task panel and its conventions file were taken out of the debugger and moved to the to-do list, to come back once the Soar library's conventions file exists.*
 
 The debugger connects to any kernel through SML, so it works with Soar 9.6 and with Soar-Lite once Soar-Lite speaks SML. Soar-Lite can also be linked in directly, which allows true stepping back.
 
@@ -37,7 +37,7 @@ The design below keeps the first row and replaces the rest.
 The main window has five regions around the trace, and every region follows one shared selection: the current decision, plus any identifier, operator or rule the developer clicks.
 
 - **Toolbar:** agent tabs, run controls (step phase, step decision, run N, run until breakpoint, stop), the decision counter and a kernel status light.
-- **Left column:** the goal stack (states, impasses, selected operators) and the task panel (desireds, achieved marks, rejected or failed operators).
+- **Left column:** the goal stack (states, impasses, selected operators) and the task panel (desireds, achieved marks, rejected or failed operators; deferred, see below).
 - **Center:** the trace above the interaction window, as today.
 - **Right column:** an inspector with tabs for working memory, the selected operator's preferences, and the selected rule with its matches.
 - **Bottom strip:** the decision timeline, with breakpoints and impasses marked, and a slider to look back at any recorded decision.
@@ -94,6 +94,8 @@ Working memory is shown as an expandable tree rooted at any identifier, with the
 - The preferences tab lists every candidate operator with its acceptable, best, better, indifferent, reject and numeric preferences, and the rules that made them, so a tie or conflict shows its cause.
 
 **Task panel (library conventions)**
+*Deferred (12 December 2026): the task panel and its conventions file were taken out of the debugger and moved to the to-do list, to come back once the Soar library's conventions file exists.*
+
 
 - Desireds on the top state and in each substate, with achieved marks and standing desireds labelled.
 - Rejected operators, output errors and stuck-wait counts from the agent-world rules.
@@ -209,6 +211,7 @@ Decisions (10 December 2026):
 
 - **Kernel:** the SML adapter is built against Soar 9.6 while Soar-Lite's SML server is written, and the debugger is tested on both.
 - **Task panel configuration:** the conventions file lives in the Soar library and is versioned with the conventions it describes.
+- **Task panel deferred (12 December 2026):** the task panel and conventions-file support were taken out of the debugger until the library's conventions file exists; the work is on the to-do list.
 - **Standalone debugger:** the debugger remains a standalone application and the main tool for running and inspecting agents.
 - **Rule editing:** single rules are edited in place; larger edits open Visual Soar at the rule's file and line.
 - **Other IDEs:** not built now, but kept possible: the core's protocol follows the Debug Adapter Protocol, so VS Code and other IDEs can later attach to the same core.

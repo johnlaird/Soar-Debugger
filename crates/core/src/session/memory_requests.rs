@@ -19,10 +19,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::{Outcome, RlSample, Session, Shared};
+use super::{Outcome, PerfSample, RlSample, Session, Shared};
 use crate::memories::{
     self, Node, RunSummary, parse_explained, parse_nodes, parse_rl, parse_stats, parse_table,
-    table_value,
+    parse_token_bytes, table_value,
 };
 use crate::protocol::Request;
 use crate::rules::parse_firing_counts;
@@ -75,7 +75,7 @@ impl Session {
             .adapter()?
             .execute(agent, command)
             .map_err(|e| e.to_string())?;
-        Ok((!out.is_error).then_some(out.text))
+        Ok((!out.is_error && !unsupported(&out.text)).then_some(out.text))
     }
 
     /// Whether the agent has run a decision. Before that, semantic and
@@ -94,24 +94,10 @@ impl Session {
     fn modules(&self, req: &Request) -> Outcome {
         let (_, agent) = self.agent_arg(req)?;
         let has_run = self.has_run(&agent)?;
-        // Soar-Rust-Lite accepts the epmem, rl and chunk commands (so that
-        // agents written for Soar still load) but has none of those modules;
-        // it names itself "Soar-Rust-Lite" embedded, "Soar-Lite (Rust)" over SML.
-        let lite = self
-            .shared
-            .state
-            .lock()
-            .unwrap()
-            .adapter
-            .as_ref()
-            .is_some_and(|a| a.kernel_info().name.contains("Lite"));
-        let try_module = |command: &str| -> Result<Option<String>, String> {
-            if lite {
-                Ok(None)
-            } else {
-                self.try_command(&agent, command)
-            }
-        };
+        // Each module is probed: Soar-Rust and Soar-Rust-Lite answer a
+        // command for a module they were built without with a warning that
+        // it "is not supported" (see `unsupported`).
+        let try_module = |command: &str| self.try_command(&agent, command);
         let smem = match self.try_command(&agent, "smem")? {
             Some(text) => {
                 let rows = parse_table(&text);
@@ -147,19 +133,18 @@ impl Session {
             Some(text) => json!({ "available": true, "enabled": text.trim().ends_with("on") }),
             None => json!({ "available": false }),
         };
-        let chunking = match try_module("chunk")? {
+        let chunking = match try_module("chunk ?")?.and(try_module("chunk")?) {
             Some(text) => {
                 let rows = parse_table(&text);
                 let mode = table_value(&rows, "When Soar will learn rules").unwrap_or("never");
-                let explain_all = self
-                    .try_command(&agent, "explain all")?
-                    .is_some_and(|t| !t.contains("not currently"));
+                let explain = self.try_command(&agent, "explain all")?;
                 json!({
                     "available": true,
+                    "explain": explain.is_some(),
                     "enabled": mode != "never",
                     "mode": mode,
                     "learned": table_value(&rows, "Chunks learned").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0),
-                    "explainAll": explain_all,
+                    "explainAll": explain.is_some_and(|t| !t.contains("not currently")),
                     "summary": rows,
                 })
             }
@@ -349,10 +334,13 @@ impl Session {
             .try_command(&agent, "explain list-chunks")?
             .map(|t| parse_explained(&t))
             .unwrap_or_default();
-        let explain_all = self
-            .try_command(&agent, "explain all")?
-            .is_some_and(|t| !t.contains("not currently"));
-        Ok(json!({ "learned": learned, "explained": explained, "explainAll": explain_all }))
+        let explain = self.try_command(&agent, "explain all")?;
+        Ok(json!({
+            "learned": learned,
+            "explained": explained,
+            "explain": explain.is_some(),
+            "explainAll": explain.is_some_and(|t| !t.contains("not currently")),
+        }))
     }
 
     fn explain(&self, req: &Request) -> Outcome {
@@ -455,7 +443,11 @@ impl Session {
     fn stats(&self, req: &Request) -> Outcome {
         let (id, agent) = self.agent_arg(req)?;
         let summary = self.current_stats(id, &agent)?;
-        serde_json::to_value(summary).map_err(|e| e.to_string())
+        let mut out = serde_json::to_value(summary).map_err(|e| e.to_string())?;
+        let mut state = self.shared.state.lock().unwrap();
+        let thread = state.thread(id).ok_or("no such thread")?;
+        out["series"] = json!(thread.perf_series);
+        Ok(out)
     }
 
     fn save_run_summary(&self, req: &Request) -> Outcome {
@@ -516,6 +508,55 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// Samples kernel time, firings and token memory for each agent at a
+    /// stop, for the Statistics graphs (ms per decision, firings against
+    /// token memory).
+    pub(super) fn sample_perf(&self, agents: &[String]) {
+        let Some(adapter) = self.state.lock().unwrap().adapter.clone() else {
+            return;
+        };
+        for agent in agents {
+            let Ok(out) = adapter.execute(agent, "stats") else {
+                continue;
+            };
+            if out.is_error {
+                continue;
+            }
+            let stats = parse_stats(&out.text);
+            let token_bytes = adapter
+                .execute(agent, "stats -m")
+                .ok()
+                .filter(|o| !o.is_error && !unsupported(&o.text))
+                .and_then(|o| parse_token_bytes(&o.text));
+            let sample = PerfSample {
+                decision: stats.decisions,
+                kernel_time: stats.kernel_time,
+                firings: stats.firings,
+                token_bytes,
+            };
+            let mut state = self.state.lock().unwrap();
+            push_perf_sample(&mut state.thread_by_name(agent).perf_series, sample);
+        }
+    }
+}
+
+/// Adds a sample, replacing the last one when the decision is the same.
+/// A count that went down means the agent was reset: the series restarts.
+fn push_perf_sample(series: &mut Vec<PerfSample>, sample: PerfSample) {
+    match series.last_mut() {
+        Some(last) if last.decision == sample.decision => *last = sample,
+        Some(last) if last.decision > sample.decision || last.firings > sample.firings => {
+            series.clear();
+            series.push(sample);
+        }
+        _ => series.push(sample),
+    }
+    if series.len() > MAX_RL_SAMPLES {
+        series.drain(..series.len() - MAX_RL_SAMPLES);
+    }
+}
+
 /// Adds a sample when the decision or the values changed.
 fn push_rl_sample(series: &mut Vec<RlSample>, decision: u64, values: &[memories::RlValue]) {
     let sample = RlSample {
@@ -542,6 +583,15 @@ fn subtree<'a>(wmes: &'a [Wme], id: &str, depth: u32, out: &mut Vec<&'a Wme>) {
     for w in children {
         subtree(wmes, &w.value, depth - 1, out);
     }
+}
+
+/// Whether a command's answer says the kernel has no such module or
+/// command: Soar-Rust and Soar-Rust-Lite answer with a warning (not an
+/// error), such as "Warning: 'explain' is not supported in Soar-Lite (the
+/// feature is excluded)."
+pub(crate) fn unsupported(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("Warning:") && (t.contains("not supported") || t.contains("not yet implemented"))
 }
 
 /// Drops the trailing help box `explain` prints after each explanation.
@@ -606,6 +656,35 @@ fn run_summaries(args: &Value) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_unsupported_answers() {
+        assert!(unsupported(
+            "Warning: 'explain' is not supported in Soar-Lite (the feature is excluded)."
+        ));
+        assert!(unsupported(
+            "Warning: print option 'filename' is not yet implemented"
+        ));
+        assert!(!unsupported("learning is off"));
+        assert!(!unsupported("Explanation-Based Chunking Summary"));
+    }
+
+    #[test]
+    fn perf_series_restarts_after_a_reset() {
+        let s = |decision, firings| PerfSample {
+            decision,
+            kernel_time: 0.0,
+            firings,
+            token_bytes: None,
+        };
+        let mut series = Vec::new();
+        push_perf_sample(&mut series, s(1, 2));
+        push_perf_sample(&mut series, s(5, 9));
+        push_perf_sample(&mut series, s(5, 10));
+        assert_eq!(series, [s(1, 2), s(5, 10)]);
+        push_perf_sample(&mut series, s(2, 3));
+        assert_eq!(series, [s(2, 3)]);
+    }
 
     fn wme(t: u64, id: &str, attr: &str, value: &str) -> Wme {
         Wme {

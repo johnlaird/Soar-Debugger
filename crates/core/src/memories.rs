@@ -319,6 +319,18 @@ pub struct RunSummary {
     pub chunks_learned: u64,
 }
 
+/// The bytes held by the rete's token memory pool, from `stats -m`: the
+/// `token` row's Total Bytes. (Release builds of Soar count a pool's
+/// blocks, not its items, so this grows in whole blocks.)
+pub fn parse_token_bytes(text: &str) -> Option<u64> {
+    text.lines().find_map(|l| {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        (words.first() == Some(&"token") && words.len() >= 5)
+            .then(|| words.last()?.parse().ok())
+            .flatten()
+    })
+}
+
 /// The outcome of a run from its result text.
 pub fn run_outcome(text: &str, is_error: bool) -> &'static str {
     let t = text.to_ascii_lowercase();
@@ -336,6 +348,16 @@ pub fn run_outcome(text: &str, is_error: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_token_memory_from_stats_m() {
+        let text = "Pool Name        Item Size  Itm/Blk  Blocks  Total Bytes\n\
+                    ---------------  ---------  -------  ------  -----------\n\
+                    \x20     right mem         64      511       1        32704\n\
+                    \x20         token        112      292       3        98112\n";
+        assert_eq!(parse_token_bytes(text), Some(98112));
+        assert_eq!(parse_token_bytes("Warning: not supported"), None);
+    }
 
     #[test]
     fn ltis_from_print_at() {

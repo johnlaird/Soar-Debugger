@@ -153,8 +153,6 @@ function fakeCore(): FakeCore {
           ];
         case "soar/wmeSupport":
           return [ok({ id: args.id, support: [{ id: "S1", attr: "desired", value: "D1", support: "O", rule: "fake*apply*init" }] })];
-        case "soar/taskPanel":
-          return [ok({ sections: [{ label: "Desireds", items: [{ state: "S1", value: "D1", summary: "^achieved yes", marks: ["achieved"] }] }] })];
         case "soar/rules":
           return [
             ok({
@@ -300,6 +298,10 @@ function fakeCore(): FakeCore {
               reason: "",
               topRules: [["fake*propose*wait", decisions]],
               chunksLearned: 0,
+              series: [
+                { decision: 0, kernelTime: 0, firings: 0, tokenBytes: 32704 },
+                { decision: decisions, kernelTime: 0.01, firings: 2 * decisions, tokenBytes: 65408 },
+              ],
             }),
           ];
         case "soar/runSummaries":
@@ -429,12 +431,11 @@ describe("App", () => {
     expect(await screen.findByText("1 of 1")).toBeTruthy();
   });
 
-  it("shows the goal stack, task panel and working memory with change marks", async () => {
+  it("shows the goal stack and working memory with change marks, and no task panel", async () => {
     const core = await attached();
     const stack = await screen.findByRole("region", { name: "Goal stack" });
     await waitFor(() => expect(stack.textContent).toContain("S1"));
-    const task = screen.getByRole("region", { name: "Task panel" });
-    await waitFor(() => expect(task.textContent).toContain("achieved"));
+    expect(screen.queryByRole("region", { name: "Task panel" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
     await waitFor(() => expect(stack.textContent).toContain("O1 (wait)"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
@@ -629,6 +630,10 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save run summary" }));
     await screen.findByText(/Run summary saved to/);
     expect(core.requests.find((r) => r.command === "soar/saveRunSummary")?.arguments).toMatchObject({ label: "v1" });
+    // Msec per decision and firings against token memory; no WM-size graph.
+    expect(screen.getByRole("img", { name: "Msec per decision" }).querySelector("polyline")).not.toBeNull();
+    expect(screen.getByRole("img", { name: "Rule firings per decision and token memory" })).toBeTruthy();
+    expect(screen.queryByText(/Working-memory size/)).toBeNull();
 
     fireEvent.click(within(tabs).getByRole("tab", { name: "Semantic memory" }));
     const tree = await screen.findByRole("tree", { name: "Long-term identifiers" });
@@ -640,6 +645,12 @@ describe("App", () => {
     fireEvent.click(within(tabs).getByRole("tab", { name: "Reinforcement learning" }));
     await screen.findByRole("cell", { name: "rl*right" });
     expect(screen.getByRole("img", { name: "RL values over decisions" }).querySelector("polyline")).not.toBeNull();
+
+    // A rule's name anywhere opens it in the Rules layout.
+    fireEvent.click(within(screen.getByRole("cell", { name: "rl*right" })).getByText("rl*right"));
+    expect(screen.getByRole("tab", { name: "Rules" }).getAttribute("aria-selected")).toBe("true");
+    const view = await screen.findByRole("region", { name: "Rule view" });
+    await waitFor(() => expect(view.textContent).toContain("rl*right"));
   });
 
   it("sources a file picked with the dialog", async () => {
