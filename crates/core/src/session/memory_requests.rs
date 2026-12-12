@@ -94,6 +94,24 @@ impl Session {
     fn modules(&self, req: &Request) -> Outcome {
         let (_, agent) = self.agent_arg(req)?;
         let has_run = self.has_run(&agent)?;
+        // Soar-Rust-Lite accepts the epmem, rl and chunk commands (so that
+        // agents written for Soar still load) but has none of those modules;
+        // it names itself "Soar-Rust-Lite" embedded, "Soar-Lite (Rust)" over SML.
+        let lite = self
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .adapter
+            .as_ref()
+            .is_some_and(|a| a.kernel_info().name.contains("Lite"));
+        let try_module = |command: &str| -> Result<Option<String>, String> {
+            if lite {
+                Ok(None)
+            } else {
+                self.try_command(&agent, command)
+            }
+        };
         let smem = match self.try_command(&agent, "smem")? {
             Some(text) => {
                 let rows = parse_table(&text);
@@ -109,7 +127,7 @@ impl Session {
             }
             None => json!({ "available": false }),
         };
-        let epmem = match self.try_command(&agent, "epmem --get learning")? {
+        let epmem = match try_module("epmem --get learning")? {
             Some(text) => {
                 let enabled = text.trim().ends_with("on");
                 let stats = if has_run {
@@ -125,11 +143,11 @@ impl Session {
             }
             None => json!({ "available": false }),
         };
-        let rl = match self.try_command(&agent, "rl --get learning")? {
+        let rl = match try_module("rl --get learning")? {
             Some(text) => json!({ "available": true, "enabled": text.trim().ends_with("on") }),
             None => json!({ "available": false }),
         };
-        let chunking = match self.try_command(&agent, "chunk")? {
+        let chunking = match try_module("chunk")? {
             Some(text) => {
                 let rows = parse_table(&text);
                 let mode = table_value(&rows, "When Soar will learn rules").unwrap_or("never");

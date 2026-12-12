@@ -24,7 +24,7 @@ import type { DecisionRecord, Hit } from "./history";
 
 interface Connected {
   kernel: string;
-  /** The kernel can restore earlier decisions (embedded Soar-Lite, stage 6). */
+  /** The kernel can restore earlier decisions (embedded Soar-Rust or Soar-Rust-Lite, stage 6). */
   stepBack?: boolean;
 }
 

@@ -17,12 +17,12 @@ Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or s
 
 The [user manual](docs/manual/user-manual.md) explains the debugger in full, including the task panel and its conventions file.
 
-The debugger opens on a connect panel: pick an agent file (Browse…), then **Start Soar-Lite** (linked into the debugger, can step back), **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** (not available yet), **Attach to a running kernel** over SML, or **Use the demo kernel**.
+The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** or **Start Soar-Rust-Lite** (both linked into the debugger, and both can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
 
 Then:
 
 - **Run controls**: step a phase, step a decision, run N decisions, run, stop; a watch-level menu; the decision counter and a running light.
-- **Stepping back** (embedded Soar-Lite only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
+- **Stepping back** (embedded Soar-Rust and Soar-Rust-Lite only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
 - **Agents**: one tab per agent in the kernel; `+` creates another. Each agent has its own trace and prompt.
 - **Source…** in the toolbar picks a `.soar` file in the system dialog and sources it.
 - **Command buttons** below the prompt run Soar commands, like the Java debugger's; **Edit buttons** adds, edits and removes them, and they are kept between sessions.
@@ -39,7 +39,7 @@ You need Rust (stable, 1.85 or later), Node.js 22 and, on Linux, the WebView lib
 sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 ```
 
-The core links Soar-Lite from its public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml`.
+The core links Soar-Rust and Soar-Rust-Lite from their public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml`: Soar-Rust-Lite is that repository's default build, Soar-Rust its build with the `soar-rust` feature. The debugger's own `soar-rust` and `soar-lite` features (both on by default) choose which are linked in.
 
 Then:
 

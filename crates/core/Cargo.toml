@@ -13,12 +13,18 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 roxmltree = "0.21"
-# Soar-Lite, linked in for stepping back (stage 6).
-soar-core = { git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "9fb208414b5644742d61eee70c04a4edc7a5e3eb", optional = true }
+# Soar-Rust and Soar-Rust-Lite, linked in for stepping back (stage 6). Both
+# come from the same commit of johnlaird/Soar-Lite-Rust: Soar-Rust-Lite is its
+# default build, Soar-Rust the one with the `soar-rust` feature. Cargo would
+# merge the two dependencies (and their features) if they named the commit the
+# same way, so Soar-Rust names it by its short hash. Bump both together.
+soar-core = { git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7276c1ba8702bb9e48d2d412fa6b3a3e42a52f95", optional = true }
+soar-rust-core = { package = "soar-core", git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7276c1b", features = ["soar-rust"], optional = true }
 
 [features]
-default = ["soar-lite"]
+default = ["soar-lite", "soar-rust"]
 soar-lite = ["dep:soar-core"]
+soar-rust = ["dep:soar-rust-core"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socket2 = { version = "0.6", features = ["all"] }

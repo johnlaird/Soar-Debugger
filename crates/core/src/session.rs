@@ -41,8 +41,8 @@
 //! traces decisions, firings and WME changes whatever the user's watch
 //! level; the visible trace keeps only what that level shows.
 //!
-//! Stepping back (stage 6): `launch` with `kernel: "soar-lite"` runs
-//! Soar-Lite in the debugger's process, which can restore earlier
+//! Stepping back (stage 6): `launch` with `kernel: "soar-rust"` or
+//! `"soar-rust-lite"` runs that kernel in the debugger's process, which can restore earlier
 //! decisions; `stepBack`, `reverseContinue`, `soar/restoreTo` and
 //! `soar/snapshots`; see [`step_back`].
 //!
@@ -432,7 +432,12 @@ impl Session {
                     };
                 self.install(adapter, None).map_err(|e| e.to_string())
             }
-            "launch" if args.get("kernel").and_then(Value::as_str) == Some("soar-lite") => {
+            "launch"
+                if matches!(
+                    args.get("kernel").and_then(Value::as_str),
+                    Some("soar-rust" | "soar-rust-lite" | "soar-lite")
+                ) =>
+            {
                 self.launch_embedded(req)
             }
             "launch" => {
@@ -1634,7 +1639,7 @@ mod tests {
         }
 
         /// A session with no kernel yet.
-        #[cfg(feature = "soar-lite")]
+        #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
         fn empty() -> Self {
             let events = Arc::new(Mutex::new(Vec::new()));
             let sink_events = events.clone();
@@ -1987,8 +1992,19 @@ mod tests {
 
     #[cfg(feature = "soar-lite")]
     #[test]
-    fn embedded_soar_lite_steps_back_and_continues() {
-        let dir = std::env::temp_dir().join(format!("soar-lite-session-{}", std::process::id()));
+    fn embedded_soar_rust_lite_steps_back_and_continues() {
+        embedded_steps_back_and_continues("soar-rust-lite", "Soar-Rust-Lite 0.");
+    }
+
+    #[cfg(feature = "soar-rust")]
+    #[test]
+    fn embedded_soar_rust_steps_back_and_continues() {
+        embedded_steps_back_and_continues("soar-rust", "Soar-Rust 0.");
+    }
+
+    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    fn embedded_steps_back_and_continues(kernel: &str, name: &str) {
+        let dir = std::env::temp_dir().join(format!("{kernel}-session-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("count.soar");
         std::fs::write(
@@ -2006,17 +2022,22 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
         let mut h = Harness::empty();
         let body = h.ok(
             "launch",
-            json!({"kernel": "soar-lite", "source": file.to_str().unwrap(), "snapshotEvery": 4}),
+            json!({"kernel": kernel, "source": file.to_str().unwrap(), "snapshotEvery": 4}),
         );
         assert!(
-            body["soar"]["kernel"]
-                .as_str()
-                .unwrap()
-                .contains("Soar-Lite"),
+            body["soar"]["kernel"].as_str().unwrap().starts_with(name),
             "{body}"
         );
         let caps = h.wait_event("capabilities");
         assert_eq!(caps["capabilities"]["supportsStepBack"], true);
+        // Soar-Rust has the learning mechanisms and episodic memory;
+        // Soar-Rust-Lite does not, so the Memories layout hides their tabs.
+        let modules = h.ok("soar/modules", json!({}));
+        let full = kernel == "soar-rust";
+        assert_eq!(modules["smem"]["available"], true, "{modules}");
+        for m in ["epmem", "rl", "chunking"] {
+            assert_eq!(modules[m]["available"], full, "{m}: {modules}");
+        }
         let init = h.ok("initialize", json!({"adapterID": "soar"}));
         assert_eq!(init["supportsStepBack"], true);
 

@@ -1,29 +1,6 @@
-//! Embedded Soar-Lite (stage 6): Soar-Lite linked into the debugger, with
-//! snapshots for true stepping back.
-//!
-//! Soar-Lite's agents (`soar_core::cli::Agent`) are not `Send`, so they live
-//! on one worker thread, which takes jobs from the adapter's methods. A run
-//! occupies the worker until it ends; meanwhile `stop` works through a flag
-//! the run checks at every interrupt check and decision, and the agent list
-//! and decision counts are answered from copies the worker keeps current.
-//!
-//! **Snapshots.** Soar-Lite's kernel is a plain value (`Kernel: Clone`) that
-//! holds everything a run depends on, the random-number generator included.
-//! A snapshot copies the kernel and the few command-level fields that a run
-//! reads. The worker takes one when a run starts at a decision it has none
-//! for (or after a command changed the agent), and every
-//! [`SnapshotPolicy::every`] decisions. Restoring copies a snapshot back and
-//! runs forward, silently, to the decision asked for: the agent is then
-//! exactly as it was, and continuing reproduces the same run. Once there are
-//! more than [`SnapshotPolicy::keep`], every other one in the older half is
-//! dropped, so old decisions stay reachable at a growing replay cost.
-//!
-//! A restored decision `d` is the end of its cycle, after its output phase:
-//! where the decision history's record of `d` ends and snapshots are taken.
-//! (A run by decisions stops earlier, before the apply phase.)
-//!
-//! Text the agent prints during a run comes through its XML trace, as it
-//! does over SML; other commands return their printed text.
+// The embedded kernel's adapter. `embedded/mod.rs` includes this file once
+// for each kernel, in a module that names the kernel's crate `soar` and sets
+// `PRODUCT` (for messages) and `THREAD` (the worker thread's name).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -32,8 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use soar_core::cli::Agent;
-use soar_core::cli::run::{RunEv, RunPos};
+use soar::cli::Agent;
+use soar::cli::run::{RunEv, RunPos};
+
+use super::SnapshotPolicy;
 
 use crate::adapter::{
     AdapterError, CommandOutput, KernelAdapter, KernelEvent, KernelInfo, Listener,
@@ -42,25 +21,7 @@ use crate::history;
 use crate::sml::trace_xml;
 use crate::sml::xml::Element;
 
-/// When snapshots are taken and how many are kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapshotPolicy {
-    /// A snapshot every this many decisions.
-    pub every: u64,
-    /// The most snapshots kept per agent.
-    pub keep: usize,
-}
-
-impl Default for SnapshotPolicy {
-    fn default() -> Self {
-        Self {
-            every: 50,
-            keep: 200,
-        }
-    }
-}
-
-/// Soar-Lite's run-event hook.
+/// The kernel's run-event hook.
 type RunHook = Box<dyn FnMut(&mut Agent, RunEv)>;
 
 type Reply<T> = mpsc::Sender<Result<T, AdapterError>>;
@@ -94,7 +55,7 @@ impl Shared {
     }
 }
 
-/// An adapter for Soar-Lite running in the debugger's own process.
+/// An adapter for the kernel running in the debugger's own process.
 pub struct EmbeddedAdapter {
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     shared: Arc<Shared>,
@@ -114,7 +75,7 @@ impl EmbeddedAdapter {
         {
             let shared = shared.clone();
             std::thread::Builder::new()
-                .name("soar-lite".into())
+                .name(THREAD.into())
                 .spawn(move || Worker::new(shared, policy).serve(&rx))
                 .map_err(|e| AdapterError::Connect(e.to_string()))?;
         }
@@ -135,10 +96,10 @@ impl EmbeddedAdapter {
                 .ok_or_else(|| AdapterError::Disconnected("closed by the debugger".into()))?;
             sender
                 .send(job(tx))
-                .map_err(|_| AdapterError::Disconnected("Soar-Lite stopped".into()))?;
+                .map_err(|_| AdapterError::Disconnected(format!("{PRODUCT} stopped")))?;
         }
         rx.recv()
-            .map_err(|_| AdapterError::Disconnected("Soar-Lite stopped".into()))?
+            .map_err(|_| AdapterError::Disconnected(format!("{PRODUCT} stopped")))?
     }
 
     fn check(&self, agent: &str) -> Result<(), AdapterError> {
@@ -160,7 +121,7 @@ impl EmbeddedAdapter {
 impl KernelAdapter for EmbeddedAdapter {
     fn kernel_info(&self) -> KernelInfo {
         KernelInfo {
-            name: format!("{} (embedded)", soar_core::product_version()),
+            name: format!("{PRODUCT} {} (embedded)", soar::VERSION),
             supports_step_back: true,
         }
     }
@@ -539,7 +500,7 @@ fn flush_xml(a: &mut Agent, name: &str, shared: &Shared, silent: bool) {
     }
 }
 
-/// Whether a command line runs the agent (as Soar-Lite's SML server tells).
+/// Whether a command line runs the agent (as the kernel's SML server tells).
 fn is_run_line(line: &str) -> bool {
     line.split_whitespace()
         .next()
