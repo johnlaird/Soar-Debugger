@@ -37,6 +37,10 @@ pub const DEFAULT_PORT: u16 = 12121;
 /// Messages larger than this are refused as corrupt.
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
 
+/// The longest a trace event's acknowledgement waits for the event to be
+/// handled (see `Inner::hold_acks`).
+const HOLD_LIMIT: Duration = Duration::from_millis(100);
+
 /// Kernel-wide events the adapter registers for.
 const SYSTEM_EVENTS: [&str; 5] = [
     "system-start",
@@ -50,7 +54,9 @@ type Reply = Result<Element, AdapterError>;
 
 enum Incoming {
     Response(u64, Element),
-    Event(Element),
+    /// An event, with a channel to signal once it is handled when its
+    /// acknowledgement waits for that.
+    Event(Element, Option<mpsc::Sender<()>>),
     Closed(String),
 }
 
@@ -69,6 +75,10 @@ struct Inner {
     /// A run is going on with the kernel's text output off; held while
     /// turning it off or on.
     quiet_run: Mutex<bool>,
+    /// Breakpoints are set: each trace event is handled (and any stop it
+    /// asks for sent) before it is acknowledged, so the kernel stops within
+    /// a step of the hit rather than runs on while the debugger catches up.
+    hold_acks: AtomicBool,
 }
 
 /// A connection to a kernel over SML.
@@ -117,6 +127,7 @@ impl SmlAdapter {
             fast: AtomicBool::new(false),
             own_host: AtomicBool::new(false),
             quiet_run: Mutex::new(false),
+            hold_acks: AtomicBool::new(false),
         });
 
         let (tx, rx) = mpsc::channel();
@@ -361,7 +372,24 @@ fn read_loop(
                 }
             }
             Some("call") => {
-                // Acknowledge first: the kernel waits for this.
+                // Acknowledge first: the kernel waits for this. With
+                // breakpoints set, a trace event is handled first, but never
+                // held for long.
+                let held = inner.hold_acks.load(Ordering::SeqCst)
+                    && el
+                        .child("command")
+                        .and_then(|c| c.arg("eventid"))
+                        .is_some_and(|e| e == "xml-trace-output");
+                let done = if held {
+                    let (done_tx, done_rx) = mpsc::channel();
+                    let _ = tx.send(Incoming::Event(el.clone(), Some(done_tx)));
+                    Some(done_rx)
+                } else {
+                    None
+                };
+                if let Some(done_rx) = done {
+                    let _ = done_rx.recv_timeout(HOLD_LIMIT);
+                }
                 if let Some(id) = el.attr("id") {
                     let our_id = inner.next_id.fetch_add(1, Ordering::SeqCst);
                     let sent = frame(&xml::ack(our_id, id)).and_then(|f| {
@@ -372,7 +400,9 @@ fn read_loop(
                         break "could not acknowledge an event".to_owned();
                     }
                 }
-                let _ = tx.send(Incoming::Event(el));
+                if !held {
+                    let _ = tx.send(Incoming::Event(el, None));
+                }
             }
             _ => {}
         }
@@ -391,7 +421,12 @@ fn dispatch_loop(rx: &mpsc::Receiver<Incoming>, inner: &std::sync::Weak<Inner>) 
                     let _ = tx.send(Ok(el));
                 }
             }
-            Incoming::Event(el) => handle_event(&inner, &el),
+            Incoming::Event(el, done) => {
+                handle_event(&inner, &el);
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
+            }
             Incoming::Closed(reason) => {
                 inner.close(&reason);
                 return;
@@ -492,6 +527,38 @@ impl KernelAdapter for SmlAdapter {
             *quiet = false;
         }
         result
+    }
+
+    /// Sent as it is, even mid-run with the text output off: it needs no
+    /// output, and a breakpoint's stop should land as soon as it can.
+    fn stop(&self, agent: &str) -> Result<(), AdapterError> {
+        self.execute_line(agent, "stop-soar").map(|_| ())
+    }
+
+    /// Sends `stop-soar` without waiting for the answer, so it can be sent
+    /// while a trace event is handled.
+    fn request_stop(&self, agent: &str) -> bool {
+        if self.inner.check_open().is_err() {
+            return false;
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, _rx) = mpsc::channel();
+        self.inner.pending.lock().unwrap().insert(id, tx);
+        let xml = xml::call(
+            id,
+            "cmdline",
+            true,
+            &[("agent", agent), ("line", "stop-soar")],
+        );
+        if self.inner.send(&xml).is_err() {
+            self.inner.pending.lock().unwrap().remove(&id);
+            return false;
+        }
+        true
+    }
+
+    fn set_precise_stops(&self, on: bool) {
+        self.inner.hold_acks.store(on, Ordering::SeqCst);
     }
 
     fn decision_count(&self, agent: &str) -> Result<u64, AdapterError> {

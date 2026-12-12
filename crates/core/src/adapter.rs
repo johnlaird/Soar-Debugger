@@ -155,6 +155,16 @@ pub trait KernelAdapter: Send + Sync {
         self.execute(agent, "stop-soar").map(|_| ())
     }
 
+    /// Asks the kernel to stop without waiting; false when the adapter
+    /// cannot (then [`KernelAdapter::stop`] is called from another thread).
+    fn request_stop(&self, _agent: &str) -> bool {
+        false
+    }
+
+    /// Whether breakpoints want trace events handled before the kernel
+    /// runs on (see the SML adapter).
+    fn set_precise_stops(&self, _on: bool) {}
+
     /// The agent's decision count.
     fn decision_count(&self, agent: &str) -> Result<u64, AdapterError>;
 

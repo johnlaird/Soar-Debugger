@@ -177,6 +177,10 @@ impl KernelAdapter for EmbeddedAdapter {
         Ok(())
     }
 
+    fn request_stop(&self, agent: &str) -> bool {
+        self.stop(agent).is_ok()
+    }
+
     fn decision_count(&self, agent: &str) -> Result<u64, AdapterError> {
         self.check(agent)?;
         Ok(self

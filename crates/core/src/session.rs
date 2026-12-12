@@ -1267,6 +1267,9 @@ impl Shared {
         let Some(adapter) = state.adapter.clone() else {
             return;
         };
+        if adapter.request_stop(agent) {
+            return;
+        }
         // The adapter's thread must not wait on the kernel. The stop is for
         // this run only: by the time the thread runs, this run may have
         // ended and the next begun.
@@ -1439,16 +1442,18 @@ impl Shared {
     /// Sets the kernel's trace settings for every agent from the user's,
     /// plus what recording and breakpoints need.
     fn apply_trace_settings(&self) {
-        let (adapter, agents) = {
+        let (adapter, agents, precise) = {
             let state = self.state.lock().unwrap();
             let agents: Vec<(String, TraceSettings)> = state
                 .threads
                 .iter()
                 .filter_map(|t| Some((t.name.clone(), state.kernel_trace(t.user_trace?))))
                 .collect();
-            (state.adapter.clone(), agents)
+            let precise = state.breakpoints.any_enabled() && !state.fast;
+            (state.adapter.clone(), agents, precise)
         };
         let Some(adapter) = adapter else { return };
+        adapter.set_precise_stops(precise);
         for (agent, settings) in agents {
             let _ = adapter.execute(&agent, &settings.command());
         }
