@@ -514,6 +514,56 @@ fn recorded_run_speed() {
     c.ok("disconnect", json!({}));
 }
 
+/// Fast Execution runs about as fast as Soar alone; the agent's writes
+/// still reach the trace, and Stop still works.
+#[test]
+fn fast_execution_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agents/counter.soar");
+    let mut c = Client::new();
+    c.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+    c.ok(
+        "evaluate",
+        json!({"expression": "sp {say (state <s> ^count 3) --> (write |three| (crlf))}", "context": "repl"}),
+    );
+    c.ok("soar/setFast", json!({"fast": true}));
+    let start = Instant::now();
+    c.ok("soar/run", json!({"unit": "decision", "count": 5000}));
+    let stopped = c.wait_event("stopped", Duration::from_secs(120));
+    let elapsed = start.elapsed();
+    assert_eq!(stopped["soar"]["decisions"]["1"], 5000, "{stopped}");
+    let rate = 5000.0 / elapsed.as_secs_f64();
+    eprintln!("Fast Execution: 5000 decisions in {elapsed:?}: {rate:.0} a second");
+    assert!(
+        rate > 2000.0,
+        "fast run too slow: {rate:.0} decisions a second"
+    );
+    let rows = c.rows(json!({}));
+    let texts: Vec<&str> = rows.iter().filter_map(|r| r["text"].as_str()).collect();
+    assert!(texts.contains(&"three"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("O: ")), "{texts:?}");
+    // Stop ends an unbounded run.
+    c.ok("continue", json!({}));
+    std::thread::sleep(Duration::from_millis(300));
+    c.ok("pause", json!({}));
+    c.wait_event("stopped", Duration::from_secs(30));
+    c.ok("soar/setFast", json!({"fast": false}));
+    c.ok("soar/run", json!({"unit": "decision", "count": 2}));
+    c.wait_event("stopped", Duration::from_secs(30));
+    let rows = c.rows(json!({}));
+    assert!(
+        rows.iter()
+            .rev()
+            .take(10)
+            .any(|r| r["text"].as_str().is_some_and(|t| t.starts_with("O: "))),
+        "{rows:?}"
+    );
+    c.ok("disconnect", json!({}));
+}
+
 #[test]
 fn memories_and_learning_over_sml() {
     let Ok(soar) = std::env::var("SOAR_BIN") else {

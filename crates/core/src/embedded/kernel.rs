@@ -19,6 +19,7 @@ use crate::adapter::{
 };
 use crate::history;
 use crate::sml::trace_xml;
+use crate::trace::{TraceItem, TraceKind};
 use crate::sml::xml::Element;
 
 /// The kernel's run-event hook.
@@ -46,6 +47,8 @@ struct Shared {
     decisions: Mutex<HashMap<String, u64>>,
     /// The phase each agent will run next.
     phases: Mutex<HashMap<String, &'static str>>,
+    /// Fast Execution: no XML trace and no snapshots during runs.
+    fast: AtomicBool,
 }
 
 impl Shared {
@@ -96,6 +99,7 @@ impl EmbeddedAdapter {
             agents: Mutex::new(Vec::new()),
             decisions: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
+            fast: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::channel();
         {
@@ -205,6 +209,11 @@ impl KernelAdapter for EmbeddedAdapter {
         self.check(agent)?;
         let agent = agent.to_owned();
         self.ask(|r| Job::Snapshots(agent, r))
+    }
+
+    fn set_fast(&self, on: bool) -> Result<(), AdapterError> {
+        self.shared.fast.store(on, Ordering::SeqCst);
+        Ok(())
     }
 
     fn disconnect(&self) {
@@ -367,6 +376,18 @@ impl Worker {
         let shared = self.shared.clone();
         let slot = self.slot(name)?;
         let (printed, result, err) = slot.agent.execute_sml(line);
+        // Fast Execution has no XML trace: the agent's own printing
+        // (`write`) during a run is all the kernel printed.
+        let fast_prints: Vec<TraceItem> =
+            if is_run_line(line) && shared.fast.load(Ordering::SeqCst) {
+                printed
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| TraceItem::new(TraceKind::Print, l))
+                    .collect()
+            } else {
+                Vec::new()
+            };
         // A run's printing came through the XML trace; any other command's
         // printing is part of its result.
         let mut text = if printed.is_empty() || is_run_line(line) {
@@ -378,6 +399,12 @@ impl Worker {
             text.pop();
         }
         flush_xml(&mut slot.agent, name, &shared, false);
+        if !fast_prints.is_empty() {
+            shared.emit(KernelEvent::Trace {
+                agent: name.to_owned(),
+                items: fast_prints,
+            });
+        }
         if history::resets_agent(line) {
             slot.snaps.borrow_mut().list.clear();
             slot.snaps.borrow_mut().dirty = true;
@@ -453,11 +480,14 @@ fn run_hook(
     quiet: Rc<Cell<bool>>,
 ) -> RunHook {
     Box::new(move |a: &mut Agent, e: RunEv| {
-        a.xml_on = true;
         let silent = quiet.get();
+        let fast = !silent && shared.fast.load(Ordering::Relaxed);
+        a.xml_on = !fast;
         match e {
             RunEv::Start => {
                 {
+                    // Even in Fast Execution: stepping back to before the run
+                    // replays from here.
                     let mut s = snaps.borrow_mut();
                     if s.dirty || !s.has(a.dec_phases) {
                         s.take(a);
@@ -470,6 +500,7 @@ fn run_hook(
                 }
             }
             RunEv::Interrupt => {}
+            RunEv::AfterOutput if fast => {}
             RunEv::AfterOutput => {
                 flush_xml(a, &name, &shared, silent);
                 shared.note(&name, a);
@@ -494,7 +525,13 @@ fn run_hook(
             }
             _ => {}
         }
-        if !silent && shared.stop.load(Ordering::SeqCst) {
+        // Only while the run goes on: the kernel clears the stop before its
+        // End and Stop events, and setting it then would stop the next run
+        // before it began.
+        if !silent
+            && !matches!(e, RunEv::End | RunEv::Stop | RunEv::Reinit)
+            && shared.stop.load(Ordering::SeqCst)
+        {
             a.k.stop_soar = true;
         }
     })
@@ -656,6 +693,61 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
         let d = a.decision_count("soar").unwrap();
         a.restore("soar", d - 1).unwrap();
         assert_eq!(a.decision_count("soar").unwrap(), d - 1);
+    }
+
+    #[test]
+    fn a_stop_does_not_stop_the_next_run() {
+        let (a, _) = adapter(1000);
+        let a = Arc::new(a);
+        let runner = {
+            let a = a.clone();
+            std::thread::spawn(move || a.execute("soar", "run").unwrap())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        a.stop("soar").unwrap();
+        runner.join().unwrap();
+        let d = a.decision_count("soar").unwrap();
+        a.execute("soar", "run -d 3").unwrap();
+        assert!(a.decision_count("soar").unwrap() >= d + 2);
+    }
+
+    #[test]
+    fn fast_execution_sends_no_trace_and_takes_no_snapshots() {
+        let (a, events) = adapter(1);
+        a.execute("soar", "run -d 2").unwrap();
+        let before = a.snapshots("soar").unwrap().len();
+        a.set_fast(true).unwrap();
+        a.execute("soar", "write |hello| (crlf)").unwrap();
+        events.lock().unwrap().clear();
+        a.execute("soar", "sp {say (state <s> ^count <c>) --> (write |count | <c> (crlf))}")
+            .unwrap();
+        a.execute("soar", "run -d 50").unwrap();
+        // One snapshot where the run started, none on the way.
+        assert!(a.snapshots("soar").unwrap().len() <= before + 1);
+        let items: Vec<TraceItem> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                KernelEvent::Trace { items, .. } => Some(items.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        // Only the agent's own printing comes through.
+        assert!(!items.is_empty());
+        assert!(items.iter().all(|i| i.kind() == TraceKind::Print), "{items:?}");
+        assert_eq!(a.decision_count("soar").unwrap(), 52);
+        a.set_fast(false).unwrap();
+        events.lock().unwrap().clear();
+        a.execute("soar", "run -d 1").unwrap();
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, KernelEvent::Trace { items, .. } if items.iter().any(|i| i.kind() == TraceKind::Decision)))
+        );
     }
 
     #[test]

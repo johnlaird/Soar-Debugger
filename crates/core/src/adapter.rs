@@ -167,6 +167,13 @@ pub trait KernelAdapter: Send + Sync {
     /// Creates a new agent in the kernel.
     fn create_agent(&self, name: &str) -> Result<(), AdapterError>;
 
+    /// Turns Fast Execution on or off: when on, the kernel sends no trace
+    /// events (and the embedded kernels take no snapshots), so a run costs
+    /// about what it costs without the debugger.
+    fn set_fast(&self, _on: bool) -> Result<(), AdapterError> {
+        Ok(())
+    }
+
     /// Puts the agent back as it was at the end of decision `decision`, so
     /// that running on continues from there (stage 6, embedded Soar-Lite).
     /// Returns the decision reached.

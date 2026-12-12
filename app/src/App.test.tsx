@@ -306,6 +306,8 @@ function fakeCore(): FakeCore {
           return [ok({ directory: "/home/u/.soar-debugger/runs", summaries: [] })];
         case "soar/saveRunSummary":
           return [ok({ path: "/home/u/.soar-debugger/runs/soar1-1.json" })];
+        case "soar/setFast":
+          return [ok({ fast: args.fast as boolean })];
         default:
           return [ok()];
       }
@@ -559,6 +561,21 @@ describe("App", () => {
     const sent = core.requests.filter((r) => r.command === "soar/setBreakpoints").pop()!;
     expect((sent.arguments as { breakpoints: { name: string }[] }).breakpoints[0]?.name).toBe("go-to");
     expect(localStorage.getItem("soar-debugger.breakpoints")).toContain("go-to");
+  });
+
+  it("turns Fast Execution on and off from the run controls", async () => {
+    const core = await attached();
+    const fast = screen.getByRole("button", { name: "Fast Execution" });
+    expect(fast.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(fast);
+    await waitFor(() => expect(fast.getAttribute("aria-pressed")).toBe("true"));
+    expect(core.requests.filter((r) => r.command === "soar/setFast").pop()?.arguments).toEqual({ fast: true });
+    // Nothing is recorded meanwhile, so the record switch is off limits.
+    const record = screen.getByRole("checkbox", { name: /record/ }) as HTMLInputElement;
+    expect(record.disabled).toBe(true);
+    fireEvent.click(fast);
+    await waitFor(() => expect(fast.getAttribute("aria-pressed")).toBe("false"));
+    expect(record.disabled).toBe(false);
   });
 
   it("orders the start page: kernels, then the agent to load, then attach", async () => {

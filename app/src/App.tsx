@@ -79,6 +79,8 @@ export function App({ transport }: { transport: Transport }) {
   // Stage 4: looking back at an earlier decision, and breakpoint hits.
   const [viewing, setViewing] = useState<number | null>(null);
   const [marksPerDecision, setMarksPerDecision] = useState(false);
+  // Fast Execution (no trace, timeline or breakpoints while on).
+  const [fast, setFast] = useState(false);
   const [lastHit, setLastHit] = useState<Hit | null>(null);
   const bumpState = useCallback((refresh: boolean) => setStateTick((t) => ({ n: t.n + 1, refresh })), []);
 
@@ -292,6 +294,16 @@ export function App({ transport }: { transport: Transport }) {
   const run = (command: string, args: Record<string, unknown> = {}) =>
     client.request(command, { threadId: current, ...args }).catch((e: unknown) => setNotice(String(e)));
 
+  const toggleFast = async () => {
+    try {
+      const r = await client.request<{ fast: boolean }>("soar/setFast", { fast: !fast });
+      setFast(r.fast);
+      bumpState(false);
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
+
   const createAgent = async (name: string) => {
     setNewAgent(null);
     try {
@@ -440,6 +452,19 @@ export function App({ transport }: { transport: Transport }) {
           </button>
           <button type="button" disabled={!running} onClick={() => void run("pause")}>
             Stop
+          </button>
+          <button
+            type="button"
+            className="fast-toggle"
+            aria-pressed={fast}
+            onClick={() => void toggleFast()}
+            title={
+              fast
+                ? "Fast Execution is on: no trace, decision timeline, breakpoints or memory sampling, so runs go about as fast as Soar alone; the agent's own writes still show. Click to turn it off."
+                : "Fast Execution: turn off the trace, the decision timeline, breakpoints and memory sampling, so runs go about as fast as Soar alone"
+            }
+          >
+            Fast Execution
           </button>
           <select
             aria-label="Watch level"
@@ -599,6 +624,7 @@ export function App({ transport }: { transport: Transport }) {
               marksPerDecision={marksPerDecision}
               onMarksPerDecision={setMarksPerDecision}
               phase={running ? undefined : phases[String(current)]}
+              fast={fast}
             />
             <BreakpointsPanel
               client={client}

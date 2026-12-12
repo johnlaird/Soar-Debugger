@@ -2059,3 +2059,18 @@ textarea:focus-visible {
 .rule-matches .match-rows tr.failing td {
   background: #fff1e5;
 }
+
+/* Fast Execution: a toggle in the run controls, green while on. */
+.run-controls .fast-toggle[aria-pressed="true"] {
+  background: linear-gradient(#3fb950, #2da44e);
+  border-color: #1f883d;
+  color: #fff;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.25),
+    0 0 0 2px rgb(45 164 78 / 0.25);
+}
+
+.run-controls .fast-toggle[aria-pressed="true"]:hover {
+  background: linear-gradient(#46c35a, #2c974b);
+}

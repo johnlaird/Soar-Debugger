@@ -34,7 +34,7 @@
 //! `soar/ruleEdit`, `soar/ruleBreak` and `soar/openInEditor`; see
 //! [`rule_requests`].
 //!
-//! Time (stage 4): `soar/history`, `soar/setRecording`,
+//! Time (stage 4): `soar/history`, `soar/setRecording`, `soar/setFast`,
 //! `soar/setBreakpoints`, `soar/breakpoints` and `soar/rerunTo`, and a
 //! `decision` argument to `soar/state` and `soar/taskPanel` for looking
 //! back; see [`history_requests`]. While the history is recorded the kernel
@@ -243,6 +243,10 @@ struct State {
     /// Set once a client asks for RL values: they are then sampled at
     /// every stop.
     rl_watch: bool,
+    /// Fast Execution: the kernel traces nothing and sends no trace events,
+    /// so nothing is recorded and breakpoints do not apply; a run goes about
+    /// as fast as the kernel alone.
+    fast: bool,
 }
 
 impl State {
@@ -281,13 +285,28 @@ impl State {
         }
     }
 
+    /// Whether the history is being recorded: the user wants it and Fast
+    /// Execution is off.
     fn recording(&self) -> bool {
-        !self.not_recording
+        !self.not_recording && !self.fast
     }
 
     /// Whether the kernel must trace more than the user asked for.
     fn needs_kernel_trace(&self) -> bool {
         self.recording() || self.breakpoints.any_enabled()
+    }
+
+    /// The settings to give the kernel for an agent whose user settings are
+    /// `user`: none at all during Fast Execution, else the user's plus what
+    /// recording and breakpoints need.
+    fn kernel_trace(&self, user: TraceSettings) -> TraceSettings {
+        if self.fast {
+            TraceSettings::default()
+        } else if self.needs_kernel_trace() {
+            user.with(TraceSettings::RECORDING)
+        } else {
+            user
+        }
     }
 }
 
@@ -464,6 +483,7 @@ impl Session {
                         }
                     }
                 };
+                adapter.own_host();
                 let body = self
                     .install(Arc::new(adapter), Some(launched))
                     .map_err(|e| e.to_string())?;
@@ -933,6 +953,9 @@ impl Session {
         let info = adapter.kernel_info();
         let old = {
             let mut state = self.shared.state.lock().unwrap();
+            if state.fast {
+                adapter.set_fast(true)?;
+            }
             let old = state.adapter.replace(adapter);
             state.launched = launched;
             state.commands = None;
@@ -1408,16 +1431,15 @@ impl Shared {
             .ok_or_else(|| AdapterError::Disconnected("not attached".to_owned()))?;
         let out = adapter.execute(agent, "trace")?;
         let user = TraceSettings::parse(&out.text);
-        let needs = {
+        let settings = {
             let mut state = self.state.lock().unwrap();
-            let needs = state.needs_kernel_trace();
             state.thread_by_name(agent).user_trace = user;
-            needs
+            user.map(|u| state.kernel_trace(u))
         };
-        if let Some(user) = user
-            && needs
+        if let Some(settings) = settings
+            && Some(settings) != user
         {
-            adapter.execute(agent, &user.with(TraceSettings::RECORDING).command())?;
+            adapter.execute(agent, &settings.command())?;
         }
         Ok(())
     }
@@ -1425,25 +1447,18 @@ impl Shared {
     /// Sets the kernel's trace settings for every agent from the user's,
     /// plus what recording and breakpoints need.
     fn apply_trace_settings(&self) {
-        let (adapter, needs, agents) = {
+        let (adapter, agents) = {
             let state = self.state.lock().unwrap();
-            let agents: Vec<(String, Option<TraceSettings>)> = state
+            let agents: Vec<(String, TraceSettings)> = state
                 .threads
                 .iter()
-                .map(|t| (t.name.clone(), t.user_trace))
+                .filter_map(|t| Some((t.name.clone(), state.kernel_trace(t.user_trace?))))
                 .collect();
-            (state.adapter.clone(), state.needs_kernel_trace(), agents)
+            (state.adapter.clone(), agents)
         };
         let Some(adapter) = adapter else { return };
-        for (agent, user) in agents {
-            if let Some(user) = user {
-                let settings = if needs {
-                    user.with(TraceSettings::RECORDING)
-                } else {
-                    user
-                };
-                let _ = adapter.execute(&agent, &settings.command());
-            }
+        for (agent, settings) in agents {
+            let _ = adapter.execute(&agent, &settings.command());
         }
     }
 
@@ -1508,7 +1523,11 @@ impl Shared {
                 }
             }
         }
-        if self.state.lock().unwrap().rl_watch {
+        let sample_rl = {
+            let state = self.state.lock().unwrap();
+            state.rl_watch && !state.fast
+        };
+        if sample_rl {
             let names: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
             self.sample_rl(&names);
         }
@@ -2201,6 +2220,48 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
             out["result"].as_str().unwrap().contains("off   -w, --wmes"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn fast_execution_turns_off_trace_and_recording() {
+        let mut h = Harness::new();
+        h.ok("soar/run", json!({"unit": "decision", "count": 2}));
+        h.wait_event("stopped");
+        assert_eq!(h.ok("soar/history", json!({}))["last"], 2);
+        assert_eq!(h.ok("soar/setFast", json!({"fast": true}))["fast"], true);
+        let trace = |h: &mut Harness| {
+            h.ok(
+                "evaluate",
+                json!({"expression": "trace", "context": "watch"}),
+            )["result"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let t = trace(&mut h);
+        assert!(t.contains("off   -d, --decisions"), "{t}");
+        assert!(t.contains("off   -w, --wmes"), "{t}");
+        h.ok("soar/run", json!({"unit": "decision", "count": 3}));
+        let stopped = h.wait_event("stopped");
+        assert_eq!(stopped["soar"]["decisions"]["1"], 5);
+        let hist = h.ok("soar/history", json!({}));
+        // Nothing recorded, though recording stays chosen.
+        assert_eq!(hist["last"], 2);
+        assert_eq!(hist["recording"], true);
+        assert_eq!(hist["fast"], true);
+        // A trace command keeps the user's settings but not the kernel's.
+        h.ok(
+            "evaluate",
+            json!({"expression": "watch 1", "context": "repl"}),
+        );
+        assert!(trace(&mut h).contains("off   -d, --decisions"));
+        h.ok("soar/setFast", json!({"fast": false}));
+        let t = trace(&mut h);
+        assert!(t.contains("on   -d, --decisions"), "{t}");
+        assert!(t.contains("on   -w, --wmes"), "{t}");
+        h.ok("soar/run", json!({"unit": "decision", "count": 1}));
+        h.wait_event("stopped");
+        assert_eq!(h.ok("soar/history", json!({}))["last"], 6);
     }
 
     #[test]

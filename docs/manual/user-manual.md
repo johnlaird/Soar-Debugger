@@ -87,10 +87,19 @@ Everything is linked by one selection: clicking an identifier in the trace, the 
 | **Run N** | Runs N decisions (type N in the box beside it). |
 | **Run** | Runs until a breakpoint, a `halt` or **Stop**. |
 | **Stop** | Stops a run. |
+| **Fast Execution** | A switch, green while on. It turns off everything that slows a run: the trace, the decision timeline and its recording, breakpoints and per-stop memory sampling. Runs then go about as fast as Soar does without the debugger. See below. |
 | **Watch…** | Sets Soar's watch level (0 to 5), which decides how much of the trace is shown. |
 | **◀ Step back**, **◀◀ Back** | Soar-Rust and Soar-Rust-Lite started from the connect panel only; see section 11. |
 
 You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`.
+
+**Fast Execution.** Use it to get an agent quickly to the point you care about, or to time a long run. While it is on:
+
+- Soar traces nothing and sends the debugger no trace events. The trace shows only the agent's own output (`write`), messages, your commands and each run's summary. Watch-level changes are kept and come back when Fast Execution is turned off.
+- Nothing is recorded, so the timeline doesn't grow, and the **record** switch is greyed out. Breakpoints don't stop the agent, and Soar-Rust and Soar-Rust-Lite take no snapshots during the run, so **Step back** can't return to a decision inside a fast run. It can still go back to decisions before it, and those stay exact.
+- **Stop** still works. After a stop, the goal stack, working memory and statistics show the agent as it is then.
+
+Turning it off brings back your trace settings and starts recording again from that point. The timeline shows a gap where the fast run was. On a small test agent, 5,000 decisions took about 0.04 s with Fast Execution on, about the same as Soar alone, and about 1 s with it off.
 
 ## 5. Loading files
 
@@ -211,7 +220,7 @@ The **Rules** layout answers "why didn't this rule fire?".
 
 ## 10. Time: the timeline, looking back and breakpoints
 
-**Recording.** While the **record** switch is on (it is on by default), the core records each decision's working-memory changes, operators and firings in a history on disk.
+**Recording.** While the **record** switch is on (it is on by default), the core records each decision's working-memory changes, operators and firings in a history on disk. Nothing is recorded during Fast Execution (section 4).
 
 **The timeline** in the footer has one column per decision, with lanes for each level of the goal stack (operators, impasses as markers, substates as bars), marks for breakpoint hits, output and errors, and a density lane showing where the agent works hardest.
 

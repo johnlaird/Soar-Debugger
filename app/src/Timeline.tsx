@@ -62,6 +62,7 @@ export function Timeline({
   marksPerDecision,
   onMarksPerDecision,
   phase,
+  fast = false,
 }: {
   client: CoreClient;
   threadId: number;
@@ -75,6 +76,8 @@ export function Timeline({
   onMarksPerDecision: (on: boolean) => void;
   /** The phase the agent runs next, when the kernel says. */
   phase?: string;
+  /** Fast Execution is on: nothing is recorded. */
+  fast?: boolean;
 }) {
   const [span, setSpan] = useState(200);
   const [view, setView] = useState<HistoryView | null>(null);
@@ -175,9 +178,17 @@ export function Timeline({
           />{" "}
           marks per decision
         </label>
-        <label className="check" title="Record every decision's changes (traces WMEs and firings in the kernel)">
+        <label
+          className="check"
+          title={
+            fast
+              ? "Nothing is recorded during Fast Execution; recording resumes when it is turned off"
+              : "Record every decision's changes (traces WMEs and firings in the kernel)"
+          }
+        >
           <input
             type="checkbox"
+            disabled={fast}
             checked={view?.recording ?? true}
             onChange={(e) => {
               void client

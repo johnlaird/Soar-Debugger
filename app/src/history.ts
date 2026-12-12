@@ -29,6 +29,8 @@ export interface DecisionRecord {
 
 export interface HistoryView {
   recording: boolean;
+  /** Fast Execution is on, so nothing is being recorded. */
+  fast?: boolean;
   path: string;
   size: number;
   error?: string | null;
