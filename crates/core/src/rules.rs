@@ -5,9 +5,12 @@
 //! Like the state views, everything is read through ordinary commands
 //! (`print --filename --name`, `matches --wmes`, `firing-counts`, `print`),
 //! so it works with any kernel adapter. The parsers take the text that
-//! Soar 9.6 prints.
+//! Soar 9.6 prints. Soar-Rust and Soar-Rust-Lite have no `print --filename`;
+//! for them a rule's file is found by reading the files the debugger
+//! sourced ([`rules_in_sources`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -21,11 +24,6 @@ pub const RULE_KINDS: [(&str, &str); 5] = [
     ("justification", "--justifications"),
     ("template", "--template"),
 ];
-
-/// The command that lists the rules of one kind with their source files.
-pub fn list_command(flag: &str) -> String {
-    format!("print --filename --name {flag}")
-}
 
 /// One rule as the rule browser shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +63,88 @@ pub fn parse_rule_list(text: &str) -> Vec<(String, Option<String>)> {
         out.push((name.to_owned(), file.map(str::to_owned)));
     }
     out
+}
+
+/// Reads rule names from `print --name` (no file names): the first word of
+/// each line, since an RL rule's line goes on with its update count and value.
+pub fn parse_rule_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a kernel's error says its `print` has no `--filename` option
+/// (Soar-Rust and Soar-Rust-Lite: "print option 'filename' is not yet
+/// implemented").
+pub fn lacks_filename_option(error: &str) -> bool {
+    error.contains("filename") && error.contains("not yet implemented")
+}
+
+/// The rules in the given Soar files and in the files they source, each
+/// with the file it is in. Follows `source`, `pushd`, `popd` and `cd` as
+/// Soar does, with each file read from its own folder. Where a rule is in
+/// two files, the one sourced later wins, as it does in the kernel.
+pub fn rules_in_sources(files: &[PathBuf]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut seen = HashSet::new();
+    for f in files {
+        visit_source(f, &mut out, &mut seen, 0);
+    }
+    out
+}
+
+/// The path a `source`, `pushd` or `cd` command names, from the text after
+/// the command word: braced or quoted if it has spaces, after any options.
+pub fn path_argument(rest: &str) -> Option<&str> {
+    let rest = rest.trim();
+    let arg = match rest.find(['{', '"']) {
+        Some(i) => &rest[i..],
+        None => rest.split_whitespace().rfind(|w| !w.starts_with('-'))?,
+    };
+    let arg = arg.trim().trim_matches(['"', '{', '}']);
+    (!arg.is_empty()).then_some(arg)
+}
+
+fn visit_source(
+    file: &Path,
+    out: &mut HashMap<String, String>,
+    seen: &mut HashSet<PathBuf>,
+    depth: usize,
+) {
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_owned());
+    if depth > 32 || !seen.insert(file.clone()) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return;
+    };
+    let shown = file.to_string_lossy().into_owned();
+    for (name, _) in scan_rules(&text) {
+        out.insert(name, shown.clone());
+    }
+    let mut dirs = vec![file.parent().map(Path::to_owned).unwrap_or_default()];
+    for line in text.lines() {
+        for command in line.split(';') {
+            let command = command.trim();
+            let first = command.split_whitespace().next().unwrap_or("");
+            let arg = path_argument(&command[first.len()..]);
+            let here = dirs.last().cloned().unwrap_or_default();
+            match (first, arg) {
+                ("source", Some(a)) => visit_source(&here.join(a), out, seen, depth + 1),
+                ("pushd", Some(a)) => dirs.push(here.join(a)),
+                ("popd", _) if dirs.len() > 1 => {
+                    dirs.pop();
+                }
+                ("cd", Some(a)) => {
+                    if let Some(top) = dirs.last_mut() {
+                        *top = here.join(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The role a rule plays, from Soar's naming conventions
@@ -888,6 +968,41 @@ mod tests {
         assert_eq!(b["<a*1>"], "a");
         assert_eq!(b["<x>"], "J1");
         assert_eq!(b["<j>"], "J2");
+    }
+
+    #[test]
+    fn finds_rules_in_sourced_files() {
+        let dir = std::env::temp_dir().join(format!("rules-in-sources-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("elaborations")).unwrap();
+        std::fs::write(
+            dir.join("top.soar"),
+            "pushd elaborations\nsource _firstload.soar\npopd\nsource \"ops.soar\"\nsp {top*rule (state <s>) --> (<s> ^a b)}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("elaborations").join("_firstload.soar"),
+            "sp {elab*state (state <s>) --> (<s> ^c d)}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("ops.soar"),
+            "sp {ops*propose*x (state <s>) --> (<s> ^operator <o> +)}\nsource top.soar\n",
+        )
+        .unwrap();
+        let found = rules_in_sources(&[dir.join("top.soar")]);
+        let file = |n: &str| Path::new(&found[n]).file_name().unwrap().to_owned();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(file("top*rule"), "top.soar");
+        assert_eq!(file("elab*state"), "_firstload.soar");
+        assert_eq!(file("ops*propose*x"), "ops.soar");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            parse_rule_names("wj*propose*fill \nrl*left 0 0.5\n\n"),
+            ["wj*propose*fill", "rl*left"]
+        );
+        assert!(lacks_filename_option(
+            "Warning: print option 'filename' is not yet implemented in Soar-Lite."
+        ));
     }
 
     #[test]

@@ -229,6 +229,9 @@ struct State {
     rule_files: HashMap<String, String>,
     /// Rules found in source files, by path.
     scanned: HashMap<String, rule_requests::ScannedFile>,
+    /// Files sourced through the debugger, in order. Read for rules' files
+    /// on kernels whose `print` cannot name them.
+    sourced: Vec<PathBuf>,
     /// Whether the decision history is recorded (on unless turned off).
     not_recording: bool,
     /// Where history files go; empty for the default.
@@ -1003,6 +1006,15 @@ impl Session {
             let _ = adapter.execute(agent, &user.command());
         }
         let result = adapter.execute(agent, command);
+        if first == "source"
+            && let Ok(out) = &result
+            && !out.is_error
+            && let Some(file) = sourced_file(command)
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.sourced.retain(|f| *f != file);
+            state.sourced.push(file);
+        }
         if touches_trace {
             let _ = self.shared.read_trace_settings(agent);
         }
@@ -1574,6 +1586,19 @@ fn port_arg(args: &Value) -> Result<Option<u16>, String> {
 }
 
 /// Quotes a file name for a Soar command if it has spaces.
+/// The file a `source` command names, if it is there, from the debugger's
+/// folder (the folder an embedded kernel sources from).
+fn sourced_file(command: &str) -> Option<PathBuf> {
+    let rest = command.trim().strip_prefix("source")?;
+    let path = PathBuf::from(crate::rules::path_argument(rest)?);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    path.is_file().then_some(path)
+}
+
 fn quote(path: &str) -> String {
     if path.contains(char::is_whitespace) {
         format!("{{{path}}}")
@@ -2010,6 +2035,71 @@ mod tests {
             json!({"name": "fake*apply*wait", "enable": true}),
         );
         assert_eq!(brk["breakpoint"], true);
+    }
+
+    /// Soar-Rust and Soar-Rust-Lite have no `print --filename`: the rule
+    /// browser still lists and shows rules, with files read from the
+    /// sourced files, and no warning.
+    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    #[test]
+    fn embedded_kernels_show_rules_without_print_filename() {
+        let mut kernels = Vec::new();
+        #[cfg(feature = "soar-lite")]
+        kernels.push("soar-rust-lite");
+        #[cfg(feature = "soar-rust")]
+        kernels.push("soar-rust");
+        for kernel in kernels {
+            let dir = std::env::temp_dir().join(format!("{kernel}-rules-{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            let top = dir.join("top.soar");
+            std::fs::write(
+                &top,
+                "pushd sub\nsource ops.soar\npopd\nsp {top*elaborate*a (state <s> ^superstate nil) --> (<s> ^a 1)}\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("sub").join("ops.soar"),
+                "\nsp {sub*propose*b\n   (state <s> ^a 1)\n-->\n   (<s> ^operator <o> +)\n   (<o> ^name b)}\n",
+            )
+            .unwrap();
+            let mut h = Harness::empty();
+            h.ok(
+                "launch",
+                json!({"kernel": kernel, "source": top.to_str().unwrap()}),
+            );
+            h.ok("soar/run", json!({"unit": "decision", "count": 2}));
+            h.wait_event("stopped");
+            let list = h.ok("soar/rules", json!({}));
+            let rules = list["rules"].as_array().unwrap();
+            let find = |n: &str| rules.iter().find(|r| r["name"] == n).cloned();
+            let b = find("sub*propose*b").unwrap_or_else(|| panic!("{kernel}: {list}"));
+            assert!(
+                b["file"].as_str().unwrap().ends_with("ops.soar"),
+                "{kernel}: {b}"
+            );
+            assert_eq!(b["line"], 2, "{kernel}: {b}");
+            assert!(
+                find("top*elaborate*a").unwrap()["file"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("top.soar")
+            );
+            let rule = h.ok("soar/rule", json!({"name": "sub*propose*b"}));
+            assert!(
+                rule["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("sp {sub*propose*b"),
+                "{kernel}: {rule}"
+            );
+            assert_eq!(rule["line"], 2);
+            assert_eq!(rule["endLine"], 6);
+            assert!(
+                !rule.to_string().contains("not yet implemented"),
+                "{kernel}: {rule}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[cfg(feature = "soar-lite")]

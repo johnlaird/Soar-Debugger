@@ -202,6 +202,7 @@ If the file cannot be read or is not in the format above, the panel says why and
 The **Rules** layout answers "why didn't this rule fire?".
 
 - **Rule browser:** every rule, grouped by the file it came from, filterable by name and type (propose, apply, elaborate, chunk, justification), with firing counts.
+  CSoar reports each rule's file itself. Soar-Rust and Soar-Rust-Lite cannot yet, so the debugger finds the file by reading the files it sourced (the agent file and every file that sources, following `pushd`, `popd` and `cd`). A rule loaded some other way, such as by a `source` the environment ran, shows no file.
 - **Rule view:** the rule's text beside its match counts per condition. The first condition that fails is marked, with the working-memory elements that come closest to matching it.
 - **Instantiations:** for a rule that matches, each match with its variable bindings.
 - **Firing history:** the decisions where the rule fired, linked to the trace and the timeline.
