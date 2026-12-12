@@ -1,4 +1,4 @@
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 const LAST_DIR_KEY = "soar-debugger.lastDir";
 
@@ -29,7 +29,10 @@ function remember(path: string) {
  * Returns null when they cancel, or when there is no dialog (the UI running
  * outside the desktop app).
  */
-export async function pickPath(what: "soar-file" | "json" | "program" | "folder", title: string): Promise<string | null> {
+export async function pickPath(
+  what: "soar-file" | "json" | "checkpoint" | "program" | "folder",
+  title: string,
+): Promise<string | null> {
   try {
     const picked = await open({
       title,
@@ -37,11 +40,41 @@ export async function pickPath(what: "soar-file" | "json" | "program" | "folder"
       multiple: false,
       defaultPath: what === "soar-file" ? lastDir() : undefined,
       filters:
-        what === "soar-file" ? SOAR_FILES : what === "json" ? [{ name: "JSON files", extensions: ["json"] }] : undefined,
+        what === "soar-file"
+          ? SOAR_FILES
+          : what === "checkpoint"
+            ? CHECKPOINT_FILES
+            : what === "json"
+              ? [{ name: "JSON files", extensions: ["json"] }]
+              : undefined,
     });
     const path = typeof picked === "string" ? picked : null;
     if (path && what === "soar-file") remember(path);
     return path;
+  } catch {
+    return null;
+  }
+}
+
+const CHECKPOINT_FILES = [
+  { name: "Soar debugger checkpoints", extensions: ["json"] },
+  { name: "All files", extensions: ["*"] },
+];
+
+/**
+ * Asks the user where to save a checkpoint, starting with `name` in the
+ * folder agents were last picked from. Null when they cancel or there is no
+ * dialog.
+ */
+export async function pickCheckpointSavePath(name: string): Promise<string | null> {
+  try {
+    const dir = lastDir();
+    const picked = await save({
+      title: "Save a checkpoint",
+      defaultPath: dir ? `${dir}/${name}` : name,
+      filters: CHECKPOINT_FILES,
+    });
+    return typeof picked === "string" ? picked : null;
   } catch {
     return null;
   }
