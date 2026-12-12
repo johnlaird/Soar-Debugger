@@ -70,7 +70,12 @@ impl Session {
             Some(k) => return Err(format!("this build of the debugger does not include {k}")),
             None => return Err("launch needs a kernel".to_owned()),
         };
-        let body = self.install(adapter, None).map_err(|e| e.to_string())?;
+        let mut body = self.install(adapter, None).map_err(|e| e.to_string())?;
+        self.start_journals(match args.get("kernel").and_then(Value::as_str) {
+            Some("soar-rust") => "soar-rust",
+            _ => "soar-rust-lite",
+        });
+        body["soar"]["checkpoints"] = json!(true);
         self.source_files(req)?;
         Ok(body)
     }
@@ -169,6 +174,9 @@ impl Session {
             thread.previous = None;
             thread.last_run = None;
             thread.rl_series.retain(|s| s.decision <= reached);
+            if let Some(journal) = &mut thread.journal {
+                journal.rewind(reached);
+            }
         }
         let mut marker = TraceItem::new(
             TraceKind::Message,

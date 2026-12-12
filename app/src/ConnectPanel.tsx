@@ -8,10 +8,11 @@ export interface ConnectSettings {
   port: string;
   soarPath: string;
   source: string;
+  checkpoint: string;
 }
 
 function load(): ConnectSettings {
-  const defaults = { host: "127.0.0.1", port: "12121", soarPath: "soar", source: "" };
+  const defaults = { host: "127.0.0.1", port: "12121", soarPath: "soar", source: "", checkpoint: "" };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     return raw ? { ...defaults, ...(JSON.parse(raw) as Partial<ConnectSettings>) } : defaults;
@@ -23,7 +24,8 @@ function load(): ConnectSettings {
 export type ConnectRequest =
   | { command: "attach"; args: { host: string; port: number } }
   | { command: "launch"; args: { soarPath: string; source?: string } }
-  | { command: "launch"; args: { kernel: EmbeddedKernel; source?: string } };
+  | { command: "launch"; args: { kernel: EmbeddedKernel; source?: string } }
+  | { command: "launch"; args: { checkpoint: string; soarPath: string } };
 
 /** The kernels linked into the debugger, which can step back. */
 export type EmbeddedKernel = "soar-rust" | "soar-rust-lite";
@@ -57,9 +59,16 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
     e.preventDefault();
     onConnect({ command: "attach", args: { host: s.host.trim(), port: Number(s.port) } });
   };
-  const browse = async (what: "soar-file" | "program" | "folder", title: string) => {
+  const browse = async (what: "soar-file" | "checkpoint" | "program" | "folder", title: string) => {
     const path = await pickPath(what, title);
-    if (path) update(what === "soar-file" ? { source: path } : { soarPath: path });
+    if (!path) return;
+    if (what === "soar-file") update({ source: path });
+    else if (what === "checkpoint") update({ checkpoint: path });
+    else update({ soarPath: path });
+  };
+  const resume = (e: FormEvent) => {
+    e.preventDefault();
+    onConnect({ command: "launch", args: { checkpoint: s.checkpoint.trim(), soarPath: s.soarPath.trim() } });
   };
 
   const embed = (kernel: EmbeddedKernel) => (e: FormEvent) => {
@@ -142,6 +151,27 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
           </button>
         </div>
       </div>
+      <form onSubmit={resume} className="card">
+        <h2>Resume from a checkpoint</h2>
+        <p className="muted">
+          A checkpoint saved with Checkpoint… in an earlier run. The debugger starts the same kind of kernel (CSoar
+          from the program above), replays the agent to the saved decision and stops there.
+        </p>
+        <div className="path-row">
+          <input
+            aria-label="Checkpoint file"
+            value={s.checkpoint}
+            placeholder="a .json checkpoint file"
+            onChange={(e) => update({ checkpoint: e.target.value })}
+          />
+          <button type="button" onClick={() => void browse("checkpoint", "Choose a checkpoint")}>
+            Browse…
+          </button>
+          <button type="submit" disabled={busy || !s.checkpoint.trim()}>
+            Resume
+          </button>
+        </div>
+      </form>
       <form onSubmit={attach} className="card">
         <h2>Attach to a running kernel</h2>
         <p className="muted">A kernel already listening for SML connections: CSoar, Soar-Rust or Soar-Rust-Lite.</p>

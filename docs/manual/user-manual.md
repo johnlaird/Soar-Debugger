@@ -17,6 +17,7 @@ This manual explains how to use the Soar debugger: how it connects to Soar, what
 11. [Stepping back (Soar-Rust and Soar-Rust-Lite)](#11-stepping-back-soar-rust-and-soar-rust-lite)
 12. [Memories and learning](#12-memories-and-learning)
 13. [Where the debugger keeps things](#13-where-the-debugger-keeps-things)
+14. [Checkpoints: saving an agent to resume later](#14-checkpoints-saving-an-agent-to-resume-later)
 
 ## 1. How the debugger works
 
@@ -52,6 +53,8 @@ The debugger remembers your choice. When you disconnect or close the debugger, t
 
 **Agent to load.** The file sourced into the kernel you start with one of the buttons above. Type a path, or press **Browse…** to pick a `.soar` file in the system's file dialog. Leave it empty to start with an empty agent. The debugger remembers it.
 
+**Resume from a checkpoint.** Starts a kernel from a checkpoint file saved in an earlier run and puts the agent back where it was (section 14).
+
 **Attach to a running kernel.** Connects to a kernel that is already listening for SML connections: an environment that created its kernel with a listener, a kernel that another tool (such as the Java debugger) started, or Soar-Rust's or Soar-Rust-Lite's `soar-sml` program. Give the host and port (12121 is Soar's default).
 
 ## 3. The main window
@@ -62,6 +65,7 @@ The toolbar runs across the top. It has:
 - one **tab per agent**, and **+** to create an agent;
 - the **run controls** (section 4);
 - **Source…**, to load a file (section 5);
+- **Checkpoint…**, to save the agent to a file and resume from it in a later run (section 14; only for a kernel the debugger started);
 - the **decision counter**, a running light and the kernel's name;
 - **Appearance**, to change colours and fonts (below);
 - **Disconnect**.
@@ -249,4 +253,19 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 | Settings, command history, command buttons, breakpoints, the agent file and Soar program | The window's local storage; kept between sessions |
 | Decision history | A file on disk for the session |
 | Run summaries | `~/.soar-debugger/runs` (your home folder) |
+| Checkpoints | Files you choose with **Checkpoint…** |
 | Task panel conventions | The built-in default, or the file you load (section 8) |
+
+## 14. Checkpoints: saving an agent to resume later
+
+**Checkpoint…** in the toolbar saves the current agent, as it is now, to a file you choose. In a later run, **Resume from a checkpoint** on the connect panel starts the same kind of kernel (CSoar uses the program set under **Start CSoar**), puts the agent back at the saved decision and phase, and stops there. You can then run on, look at its state, or save another checkpoint.
+
+**How it works.** None of the kernels can write their state to a file, so a checkpoint is a recipe: the files sourced, the rules edited and the commands typed (each with the decision and phase at which it happened), the random seed and the working directory. Resuming replays that recipe with the trace off, so it takes about as long as running the agent to that point without tracing. Working memory, timetags and later random choices come out exactly as they were. For CSoar, the debugger gives each agent it starts a random seed of its own (with `srand`) so that the run can be repeated; Soar-Rust and Soar-Rust-Lite always start from the same seed.
+
+**Limits.**
+
+- Only agents in a kernel the debugger started (Start CSoar, Soar-Rust or Soar-Rust-Lite) can be checkpointed. An attached kernel may have had input from an environment that the debugger never saw, so **Checkpoint…** is not shown.
+- The agent's files must be unchanged. The checkpoint records a fingerprint of each file it sourced and warns when one has changed (files that those files source are not checked).
+- Semantic or episodic memory kept in a database file is read as it is when you resume, so it can differ. The debugger warns when the agent set such a file.
+- One agent per checkpoint. The timeline starts at the restored decision; with Soar-Rust or Soar-Rust-Lite you can still step back before it, because the replay keeps snapshots.
+- The file is JSON (`format: soar-debugger-checkpoint`), so you can read what it will replay.
