@@ -89,7 +89,7 @@ function fakeCore(): FakeCore {
           setTimeout(() => {
             core.emit("continued", { threadId: 1 });
             core.emit("soar/traceChanged", { threadId: 1, length: records.length });
-            core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions } } });
+            core.emit("stopped", { reason: "step", soar: { decisions: { "1": decisions }, phases: { "1": "apply" } } });
           }, 0);
           return [ok()];
         }
@@ -514,6 +514,12 @@ describe("App", () => {
     fireEvent.click(history.querySelector("rect.bar")!);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Rule view" })).toBeNull());
     expect(screen.getByRole("tab", { name: "Run" }).getAttribute("aria-selected")).toBe("true");
+    // The Run layout's Rule matches tab shows the rule last opened, one match whole.
+    const inspector2 = screen.getByRole("region", { name: "Inspector" });
+    fireEvent.click(within(inspector2).getByRole("tab", { name: "Rule matches" }));
+    await waitFor(() => expect(inspector2.textContent).toContain("Matches now: 1 instantiation."));
+    expect(inspector2.textContent).toContain("Instantiation 1 of 1");
+    expect(inspector2.querySelector(".match-rows")!.textContent).toContain("^jug J1");
   });
 
   it("shows the timeline, looks back at an earlier decision and adds a breakpoint", async () => {
@@ -526,6 +532,8 @@ describe("App", () => {
     await screen.findByText("Decision 3");
     const timeline = screen.getByRole("region", { name: "Decision timeline" });
     await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(3));
+    // Where the agent is in its decision cycle.
+    expect(within(timeline).getByRole("list", { name: "Stopped before the apply phase" })).not.toBeNull();
     expect(timeline.querySelector(".output-mark")).not.toBeNull();
     expect(timeline.querySelector(".hit-mark")).not.toBeNull();
 

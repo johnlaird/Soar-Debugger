@@ -3,6 +3,42 @@ import type { CoreClient } from "./protocol";
 import { spans, type DecisionRecord, type HistoryView } from "./history";
 import { memoryKind } from "./memories";
 
+/** Soar's decision cycle; propose and apply are elaboration phases. */
+export const PHASES = [
+  { key: "input", label: "Input", about: "the input link is updated" },
+  { key: "propose", label: "Propose", about: "elaboration: rules propose operators and elaborate states, in waves until quiescence" },
+  { key: "decide", label: "Decide", about: "an operator is selected, or an impasse makes a substate" },
+  { key: "apply", label: "Apply", about: "elaboration: rules apply the selected operator, in waves until quiescence" },
+  { key: "output", label: "Output", about: "commands on the output link go to the environment" },
+] as const;
+
+/**
+ * Where the agent is in its decision cycle, like the Java debugger's phase
+ * diagram: the five phases in order, with the one it runs next marked.
+ */
+export function PhaseStrip({ phase }: { phase?: string }) {
+  const next = PHASES.find((p) => p.key === phase);
+  return (
+    <ol
+      className="phase-strip"
+      aria-label={next ? `Stopped before the ${next.label.toLowerCase()} phase` : "Decision-cycle phase"}
+      title={next ? `Stopped before the ${next.label.toLowerCase()} phase: ${next.about}.` : "The kernel has not said which phase is next."}
+    >
+      {PHASES.map((p) => (
+        <li
+          key={p.key}
+          className={p.key === phase ? "next" : undefined}
+          aria-current={p.key === phase ? "step" : undefined}
+          title={`${p.label}: ${p.about}`}
+        >
+          {p.key === phase && <span aria-hidden="true">▶ </span>}
+          {p.label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 const SPANS = [50, 200, 1000, 5000];
 const LANE = 22;
 const AXIS = 18;
@@ -25,6 +61,7 @@ export function Timeline({
   onView,
   marksPerDecision,
   onMarksPerDecision,
+  phase,
 }: {
   client: CoreClient;
   threadId: number;
@@ -36,6 +73,8 @@ export function Timeline({
   onView: (decision: number | null, record?: DecisionRecord) => void;
   marksPerDecision: boolean;
   onMarksPerDecision: (on: boolean) => void;
+  /** The phase the agent runs next, when the kernel says. */
+  phase?: string;
 }) {
   const [span, setSpan] = useState(200);
   const [view, setView] = useState<HistoryView | null>(null);
@@ -115,6 +154,7 @@ export function Timeline({
     <section className="panel timeline-panel" aria-label="Decision timeline">
       <div className="panel-head">
         <h2>Decision timeline</h2>
+        <PhaseStrip phase={phase} />
         <span className="muted">
           {view && view.records.length > 0
             ? `${view.from.toLocaleString()} – ${view.to.toLocaleString()}`

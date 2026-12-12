@@ -378,7 +378,7 @@ function ConditionRow({
   );
 }
 
-function WmeLink({ w, onSelectId }: { w: Wme; onSelectId: (id: string) => void }) {
+export function WmeLink({ w, onSelectId }: { w: Wme; onSelectId: (id: string) => void }) {
   return (
     <span className="wme" title={`timetag ${w.timetag}`}>
       (<IdLink id={w.id} onSelectId={onSelectId} /> ^{w.attr} <IdLink id={w.value} onSelectId={onSelectId} />){" "}
@@ -386,7 +386,7 @@ function WmeLink({ w, onSelectId }: { w: Wme; onSelectId: (id: string) => void }
   );
 }
 
-function IdLink({ id, onSelectId }: { id: string; onSelectId: (id: string) => void }) {
+export function IdLink({ id, onSelectId }: { id: string; onSelectId: (id: string) => void }) {
   if (!/^[A-Z]\d+$/.test(id)) return <>{id}</>;
   return (
     <a className="id" onClick={() => onSelectId(id)} title="Show in working memory">
@@ -395,7 +395,7 @@ function IdLink({ id, onSelectId }: { id: string; onSelectId: (id: string) => vo
   );
 }
 
-function SoarCode({ text, inline }: { text: string; inline?: boolean }) {
+export function SoarCode({ text, inline }: { text: string; inline?: boolean }) {
   const spans = highlight(text, null).map((s, i) => (
     <span key={i} className={s.cls}>
       {s.text}

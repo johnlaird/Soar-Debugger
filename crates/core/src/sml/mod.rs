@@ -433,6 +433,15 @@ impl KernelAdapter for SmlAdapter {
             .map_err(|_| AdapterError::Command("bad decision count".to_owned()))
     }
 
+    fn current_phase(&self, agent: &str) -> Result<Option<&'static str>, AdapterError> {
+        let reply = self.inner.call(
+            "get_run_state",
+            true,
+            &[("agent", agent), ("value", "phase")],
+        )?;
+        Ok(phase_from_sml(result_text(&reply).trim()))
+    }
+
     fn create_agent(&self, name: &str) -> Result<(), AdapterError> {
         self.inner
             .call("create_agent", false, &[("name", name)])
@@ -441,6 +450,18 @@ impl KernelAdapter for SmlAdapter {
 
     fn disconnect(&self) {
         self.inner.close("closed by the debugger");
+    }
+}
+
+/// Soar's `smlPhase` number as the debugger's phase name.
+fn phase_from_sml(n: &str) -> Option<&'static str> {
+    match n.parse::<u32>().ok()? {
+        0 => Some("input"),
+        1 => Some("propose"),
+        2 => Some("decide"),
+        3 => Some("apply"),
+        4 => Some("output"),
+        _ => None,
     }
 }
 

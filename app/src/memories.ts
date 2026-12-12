@@ -137,6 +137,11 @@ export function wmSizeLine(records: DecisionRecord[]): Point[] {
   return records.filter((r) => r.wmSize !== undefined).map((r) => ({ x: r.decision, y: r.wmSize ?? 0 }));
 }
 
+/** Rule firings per decision from the history. */
+export function firingsLine(records: DecisionRecord[]): Point[] {
+  return records.map((r) => ({ x: r.decision, y: r.firings }));
+}
+
 /** Which memories a decision's events used: `smem`, `epmem` or `both`. */
 export function memoryKind(events: string[]): string {
   const mods = new Set(events.map((e) => e.split(" ")[0]));

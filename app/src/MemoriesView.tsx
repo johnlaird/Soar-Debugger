@@ -15,6 +15,7 @@ import {
   rlLines,
   wmeLines,
   wmSizeLine,
+  firingsLine,
   type ChunksReply,
   type EpmemReply,
   type Explanation,
@@ -566,6 +567,7 @@ function Statistics({
   const [label, setLabel] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const wm = useMemo(() => wmSizeLine(history?.records ?? []), [history]);
+  const fired = useMemo(() => firingsLine(history?.records ?? []), [history]);
 
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Reading statistics…</p>;
@@ -604,6 +606,12 @@ function Statistics({
           <h3>Working-memory size over decisions</h3>
           {wm.length ? (
             <LineChart lines={[{ name: "WM size", points: wm }]} label="Working-memory size over decisions" height={120} />
+          ) : (
+            <p className="muted">Recorded with the decision history; run the agent with recording on.</p>
+          )}
+          <h3>Rule firings per decision</h3>
+          {fired.length ? (
+            <LineChart lines={[{ name: "Firings", points: fired }]} label="Rule firings per decision" height={120} />
           ) : (
             <p className="muted">Recorded with the decision history; run the agent with recording on.</p>
           )}
