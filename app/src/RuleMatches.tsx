@@ -112,7 +112,11 @@ export function RuleMatches({
     <div className="rule-matches">
       {picker}
       <div className="rule-matches-head">
-        <strong className="mono">{detail.name}</strong>
+        <strong>
+          <a className="rule mono" onClick={() => onOpenInRules(detail.name)} title="Open this rule in the Rules layout">
+            {detail.name}
+          </a>
+        </strong>
         <button type="button" onClick={() => onOpenInRules(detail.name)} title="Open the rule in the Rules layout">
           Open in Rules
         </button>

@@ -15,7 +15,7 @@
 //! - [`protocol`]: the client protocol, which follows the Debug Adapter
 //!   Protocol (DAP) message format with Content-Length framing.
 //! - [`state`]: working memory with change marks, the goal stack, operator
-//!   preferences, WME support and the task panel.
+//!   preferences and WME support.
 //! - [`session`]: one client's session, which turns protocol requests into
 //!   adapter calls and kernel events into protocol events.
 //!

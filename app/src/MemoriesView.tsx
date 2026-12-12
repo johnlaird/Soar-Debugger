@@ -14,8 +14,10 @@ import {
   retrievedEpisode,
   rlLines,
   wmeLines,
-  wmSizeLine,
   firingsLine,
+  firingsPerStopLine,
+  msPerDecisionLine,
+  tokenLine,
   type ChunksReply,
   type EpmemReply,
   type Explanation,
@@ -54,6 +56,17 @@ interface Props {
   /** Changes when the agent stops or runs a command. */
   version: number;
   onNotice: (text: string) => void;
+  /** Opens a rule in the Rules layout. */
+  onRule: (name: string) => void;
+}
+
+/** A rule's name that opens it in the Rules layout. */
+export function RuleLink({ name, onRule }: { name: string; onRule: (name: string) => void }) {
+  return (
+    <a className="rule mono" onClick={() => onRule(name)} title="Open this rule in the Rules layout">
+      {name}
+    </a>
+  );
 }
 
 /** Runs a request whenever its inputs change; `null` until it answers. */
@@ -80,7 +93,7 @@ function useRequest<T>(
   return { data, error };
 }
 
-export function MemoriesView({ client, threadId, version, onNotice }: Props) {
+export function MemoriesView({ client, threadId, version, onNotice, onRule }: Props) {
   const [reload, setReload] = useState(0);
   const { data: modules, error } = useRequest<Modules>(client, "soar/modules", { threadId }, [threadId, version, reload]);
   const [tab, setTab] = useState<Tab>("stats");
@@ -139,17 +152,17 @@ export function MemoriesView({ client, threadId, version, onNotice }: Props) {
         {current === "rl" && (
           <>
             {off("rl")}
-            <RlValues client={client} threadId={threadId} version={version} />
+            <RlValues client={client} threadId={threadId} version={version} onRule={onRule} />
           </>
         )}
         {current === "chunking" && (
           <>
             {off("chunking")}
-            <Chunking client={client} threadId={threadId} version={version} onNotice={onNotice} />
+            <Chunking client={client} threadId={threadId} version={version} onNotice={onNotice} onRule={onRule} />
           </>
         )}
         {current === "stats" && (
-          <Statistics client={client} threadId={threadId} version={version} onNotice={onNotice} />
+          <Statistics client={client} threadId={threadId} version={version} onNotice={onNotice} onRule={onRule} />
         )}
       </section>
     </div>
@@ -341,49 +354,102 @@ function EpisodicMemory({ client, threadId, version }: { client: CoreClient; thr
 
 const PALETTE = ["#0969da", "#cf222e", "#1a7f37", "#8250df", "#bc4c00", "#0598bc", "#bf3989", "#6e7781"];
 
-function LineChart({ lines, label, height = 180 }: { lines: { name: string; points: Point[] }[]; label: string; height?: number }) {
+interface ChartLine {
+  name: string;
+  points: Point[];
+  /** Drawn against its own scale, shown on the right. */
+  right?: boolean;
+}
+
+function LineChart({ lines, label, height = 180, legend }: { lines: ChartLine[]; label: string; height?: number; legend?: boolean }) {
   const w = 640;
   const h = height;
   const all = lines.flatMap((l) => l.points);
   if (all.length === 0) return <p className="muted">Nothing to plot yet.</p>;
+  const hasRight = lines.some((l) => l.right && l.points.length > 0);
+  const xr = hasRight ? w - 50 : w - 10;
   const x0 = Math.min(...all.map((p) => p.x));
   const x1 = Math.max(...all.map((p) => p.x), x0 + 1);
-  const y0 = Math.min(0, ...all.map((p) => p.y));
-  const y1 = Math.max(...all.map((p) => p.y), y0 + 1e-9);
-  const x = (v: number) => 40 + ((v - x0) / (x1 - x0)) * (w - 50);
-  const y = (v: number) => h - 4 - ((v - y0) / (y1 - y0)) * (h - 14);
+  const scale = (pts: Point[]) => {
+    const lo = Math.min(0, ...pts.map((p) => p.y));
+    const hi = Math.max(...pts.map((p) => p.y), lo + 1e-9);
+    return { lo, hi, y: (v: number) => h - 4 - ((v - lo) / (hi - lo)) * (h - 14) };
+  };
+  const leftPts = lines.filter((l) => !l.right).flatMap((l) => l.points);
+  const left = scale(leftPts.length ? leftPts : all);
+  const right = scale(lines.filter((l) => l.right).flatMap((l) => l.points));
+  const x = (v: number) => 40 + ((v - x0) / (x1 - x0)) * (xr - 40);
   return (
-    <svg className="line-chart" viewBox={`0 0 ${w} ${h + 18}`} role="img" aria-label={label}>
-      <line x1={40} x2={w - 10} y1={y(y0)} y2={y(y0)} className="axis" />
-      <line x1={40} x2={40} y1={4} y2={h - 4} className="axis" />
-      <text x={36} y={y(y1) + 4} className="tick" textAnchor="end">
-        {+y1.toPrecision(3)}
-      </text>
-      <text x={36} y={y(y0)} className="tick" textAnchor="end">
-        {+y0.toPrecision(3)}
-      </text>
-      <text x={40} y={h + 14} className="tick">
-        {x0}
-      </text>
-      <text x={w - 10} y={h + 14} className="tick" textAnchor="end">
-        decision {x1}
-      </text>
-      {lines.map((l, i) => (
-        <polyline
-          key={l.name}
-          fill="none"
-          stroke={PALETTE[i % PALETTE.length]}
-          strokeWidth={1.5}
-          points={l.points.map((p) => `${x(p.x)},${y(p.y)}`).join(" ")}
-        >
-          <title>{l.name}</title>
-        </polyline>
-      ))}
-    </svg>
+    <>
+      <svg className="line-chart" viewBox={`0 0 ${w} ${h + 18}`} role="img" aria-label={label}>
+        <line x1={40} x2={xr} y1={left.y(left.lo)} y2={left.y(left.lo)} className="axis" />
+        <line x1={40} x2={40} y1={4} y2={h - 4} className="axis" />
+        <text x={36} y={left.y(left.hi) + 4} className="tick" textAnchor="end" fill={hasRight ? PALETTE[0] : undefined}>
+          {+left.hi.toPrecision(3)}
+        </text>
+        <text x={36} y={left.y(left.lo)} className="tick" textAnchor="end">
+          {+left.lo.toPrecision(3)}
+        </text>
+        {hasRight && (
+          <>
+            <line x1={xr} x2={xr} y1={4} y2={h - 4} className="axis" />
+            <text x={xr + 4} y={right.y(right.hi) + 4} className="tick" fill={PALETTE[1]}>
+              {+right.hi.toPrecision(3)}
+            </text>
+            <text x={xr + 4} y={right.y(right.lo)} className="tick">
+              {+right.lo.toPrecision(3)}
+            </text>
+          </>
+        )}
+        <text x={40} y={h + 14} className="tick">
+          {x0}
+        </text>
+        <text x={xr} y={h + 14} className="tick" textAnchor="end">
+          decision {x1}
+        </text>
+        {lines.map((l, i) => {
+          const y = l.right ? right.y : left.y;
+          const color = PALETTE[i % PALETTE.length];
+          return (
+            <g key={l.name}>
+              <polyline fill="none" stroke={color} strokeWidth={1.5} points={l.points.map((p) => `${x(p.x)},${y(p.y)}`).join(" ")}>
+                <title>{l.name}</title>
+              </polyline>
+              {l.points.length < 60 &&
+                l.points.map((p, j) => (
+                  <circle key={j} cx={x(p.x)} cy={y(p.y)} r={2.5} fill={color}>
+                    <title>{`${l.name}: ${+p.y.toPrecision(4)} at decision ${p.x}`}</title>
+                  </circle>
+                ))}
+            </g>
+          );
+        })}
+      </svg>
+      {legend && (
+        <p className="chart-legend small">
+          {lines.map((l, i) => l.points.length > 0 && (
+            <span key={l.name}>
+              <span className="swatch" style={{ background: PALETTE[i % PALETTE.length] }} /> {l.name}
+              {hasRight && (l.right ? " (right scale)" : " (left scale)")}
+            </span>
+          ))}
+        </p>
+      )}
+    </>
   );
 }
 
-function RlValues({ client, threadId, version }: { client: CoreClient; threadId: number; version: number }) {
+function RlValues({
+  client,
+  threadId,
+  version,
+  onRule,
+}: {
+  client: CoreClient;
+  threadId: number;
+  version: number;
+  onRule: (name: string) => void;
+}) {
   const { data, error } = useRequest<RlReply>(client, "soar/rl", { threadId }, [threadId, version]);
   const lines = useMemo(() => rlLines(data?.series ?? []), [data]);
   const [shown, setShown] = useState<string[] | null>(null);
@@ -425,7 +491,9 @@ function RlValues({ client, threadId, version }: { client: CoreClient; threadId:
                   />
                   {on && i >= 0 && <span className="swatch" style={{ background: PALETTE[i % PALETTE.length] }} />}
                 </td>
-                <td className="mono">{v.rule}</td>
+                <td>
+                  <RuleLink name={v.rule} onRule={onRule} />
+                </td>
                 <td className="num">{v.value.toFixed(4)}</td>
                 <td className="num">{v.updates}</td>
               </tr>
@@ -439,7 +507,19 @@ function RlValues({ client, threadId, version }: { client: CoreClient; threadId:
 
 // ---- Chunking ----
 
-function Chunking({ client, threadId, version, onNotice }: { client: CoreClient; threadId: number; version: number; onNotice: (t: string) => void }) {
+function Chunking({
+  client,
+  threadId,
+  version,
+  onNotice,
+  onRule,
+}: {
+  client: CoreClient;
+  threadId: number;
+  version: number;
+  onNotice: (t: string) => void;
+  onRule: (name: string) => void;
+}) {
   const [reload, setReload] = useState(0);
   const { data, error } = useRequest<ChunksReply>(client, "soar/chunks", { threadId }, [threadId, version, reload]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -449,6 +529,7 @@ function Chunking({ client, threadId, version, onNotice }: { client: CoreClient;
     { threadId, name: selected },
     [threadId, selected, version],
   );
+  const canExplain = data?.explain !== false;
   const setAll = (enabled: boolean) =>
     client
       .request("soar/setExplainAll", { threadId, enabled })
@@ -458,10 +539,14 @@ function Chunking({ client, threadId, version, onNotice }: { client: CoreClient;
   return (
     <div className="chunking">
       <div className="chunk-list">
-        <label className="check">
-          <input type="checkbox" checked={data?.explainAll ?? false} onChange={(e) => void setAll(e.target.checked)} />
-          Record explanations of new chunks
-        </label>
+        {canExplain ? (
+          <label className="check">
+            <input type="checkbox" checked={data?.explainAll ?? false} onChange={(e) => void setAll(e.target.checked)} />
+            Record explanations of new chunks
+          </label>
+        ) : (
+          <p className="muted small">This kernel does not explain chunks; choosing a chunk shows its rule.</p>
+        )}
         {error && <p className="error">{error}</p>}
         <h3>
           Chunks learned <span className="muted">{data?.learned.length ?? ""}</span>
@@ -473,7 +558,7 @@ function Chunking({ client, threadId, version, onNotice }: { client: CoreClient;
               <button type="button" className={`link mono ${c === selected ? "current" : ""}`} onClick={() => setSelected(c)}>
                 {c}
               </button>
-              {!data.explained.includes(c) && <span className="muted" title="Learned while explanations were not recorded"> ·</span>}
+              {canExplain && !data.explained.includes(c) && <span className="muted" title="Learned while explanations were not recorded"> ·</span>}
             </li>
           ))}
         </ul>
@@ -483,7 +568,9 @@ function Chunking({ client, threadId, version, onNotice }: { client: CoreClient;
         {exError && <p className="error">{exError}</p>}
         {ex && ex.name === selected && (
           <>
-            <h3 className="mono">{ex.name}</h3>
+            <h3>
+              <RuleLink name={ex.name} onRule={onRule} />
+            </h3>
             <pre className="soar-code">
               {highlight(ex.rule, null).map((sp, i) => (
                 <span key={i} className={sp.cls}>
@@ -491,7 +578,7 @@ function Chunking({ client, threadId, version, onNotice }: { client: CoreClient;
                 </span>
               ))}
             </pre>
-            {!ex.explained && (
+            {canExplain && !ex.explained && (
               <p className="module-off">
                 No explanation was recorded for this chunk. Turn on “Record explanations of new chunks” before the agent learns it.
               </p>
@@ -520,7 +607,18 @@ function Card({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Bars({ rows, label, unit = "" }: { rows: [string, number][]; label: string; unit?: string }) {
+function Bars({
+  rows,
+  label,
+  unit = "",
+  onName,
+}: {
+  rows: [string, number][];
+  label: string;
+  unit?: string;
+  /** Makes each name a link. */
+  onName?: (name: string) => void;
+}) {
   const most = Math.max(1e-9, ...rows.map((r) => r[1]));
   return (
     <table className="bars" aria-label={label}>
@@ -528,7 +626,7 @@ function Bars({ rows, label, unit = "" }: { rows: [string, number][]; label: str
         {rows.map(([name, n]) => (
           <tr key={name}>
             <td className="mono bar-name" title={name}>
-              {name}
+              {onName ? <RuleLink name={name} onRule={onName} /> : name}
             </td>
             <td className="bar-cell">
               <span className="bar-fill" style={{ width: `${(n / most) * 100}%` }} />
@@ -549,11 +647,13 @@ function Statistics({
   threadId,
   version,
   onNotice,
+  onRule,
 }: {
   client: CoreClient;
   threadId: number;
   version: number;
   onNotice: (t: string) => void;
+  onRule: (name: string) => void;
 }) {
   const [saved, setSaved] = useState(0);
   const { data, error } = useRequest<RunSummary>(client, "soar/stats", { threadId }, [threadId, version, saved]);
@@ -566,8 +666,15 @@ function Statistics({
   );
   const [label, setLabel] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
-  const wm = useMemo(() => wmSizeLine(history?.records ?? []), [history]);
-  const fired = useMemo(() => firingsLine(history?.records ?? []), [history]);
+  const series = useMemo(() => data?.series ?? [], [data]);
+  const msLine = useMemo(() => msPerDecisionLine(series), [series]);
+  const tokens = useMemo(() => tokenLine(series), [series]);
+  // Firings per decision from the history where it was recorded, which
+  // has every decision; otherwise between stops.
+  const fired = useMemo(() => {
+    const recorded = firingsLine(history?.records ?? []);
+    return recorded.length > 1 ? recorded : firingsPerStopLine(series);
+  }, [history, series]);
 
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Reading statistics…</p>;
@@ -603,17 +710,28 @@ function Statistics({
         <div>
           <h3>Time per phase (s)</h3>
           <Bars rows={phases} label="Time per phase" />
-          <h3>Working-memory size over decisions</h3>
-          {wm.length ? (
-            <LineChart lines={[{ name: "WM size", points: wm }]} label="Working-memory size over decisions" height={120} />
+          <h3>Msec per decision</h3>
+          {msLine.length ? (
+            <LineChart lines={[{ name: "Kernel msec per decision", points: msLine }]} label="Msec per decision" height={120} />
           ) : (
-            <p className="muted">Recorded with the decision history; run the agent with recording on.</p>
+            <p className="muted">Kernel time per decision between stops; run or step the agent to see it.</p>
           )}
-          <h3>Rule firings per decision</h3>
-          {fired.length ? (
-            <LineChart lines={[{ name: "Firings", points: fired }]} label="Rule firings per decision" height={120} />
+          <h3>Rule firings and token memory</h3>
+          {fired.length || tokens.length ? (
+            <LineChart
+              lines={[
+                { name: "Rule firings per decision", points: fired },
+                { name: "Token memory (KB)", points: tokens, right: true },
+              ]}
+              label="Rule firings per decision and token memory"
+              height={120}
+              legend
+            />
           ) : (
-            <p className="muted">Recorded with the decision history; run the agent with recording on.</p>
+            <p className="muted">Firings per decision and the rete's token memory; run or step the agent to see them.</p>
+          )}
+          {series.length > 0 && tokens.length === 0 && (
+            <p className="muted small">This kernel does not report its token memory.</p>
           )}
         </div>
         <div>
@@ -621,7 +739,7 @@ function Statistics({
             Firings per rule{" "}
             <span className="muted">{data.topRules.length > 20 ? `(most fired 20 of ${data.topRules.length})` : ""}</span>
           </h3>
-          <Bars rows={data.topRules.slice(0, 20)} label="Firings per rule" />
+          <Bars rows={data.topRules.slice(0, 20)} label="Firings per rule" onName={onRule} />
         </div>
       </div>
       <h3>Run summaries</h3>
