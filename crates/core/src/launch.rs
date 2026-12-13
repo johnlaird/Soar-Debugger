@@ -137,15 +137,32 @@ pub fn resolve_program(soar_path: &str) -> std::path::PathBuf {
 
 /// A port that is free now, below the range the system hands out for
 /// outgoing connections (which could take it before the kernel binds it).
+///
+/// Ports already handed out by this process are never handed out again, so
+/// kernels started at the same moment (tests run in parallel, or several
+/// agents) cannot pick the same port: the second kernel would then fail to
+/// bind and exit, while the probe reached the first kernel, and the second
+/// launch would end up talking to a kernel that goes away.
 fn free_port() -> Result<u16, AdapterError> {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    static GIVEN: Mutex<Option<HashSet<u16>>> = Mutex::new(None);
+
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0)
-        ^ std::process::id().wrapping_mul(2_654_435_761);
+        ^ std::process::id().wrapping_mul(2_654_435_761)
+        ^ call.wrapping_mul(40_503);
+    let mut given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    let given = given.get_or_insert_with(HashSet::new);
     for i in 0..50u32 {
         let port = 20_000 + (seed.wrapping_add(i.wrapping_mul(7919)) % 12_000) as u16;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if !given.contains(&port) && TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            given.insert(port);
             return Ok(port);
         }
     }
@@ -162,6 +179,13 @@ mod tests {
     #[test]
     fn finds_a_free_port() {
         assert!(free_port().unwrap() > 0);
+    }
+
+    #[test]
+    fn never_hands_out_a_port_twice() {
+        let ports: Vec<u16> = (0..200).map(|_| free_port().unwrap()).collect();
+        let distinct: std::collections::HashSet<_> = ports.iter().collect();
+        assert_eq!(distinct.len(), ports.len());
     }
 
     #[test]

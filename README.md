@@ -2,7 +2,15 @@
 
 A new standalone debugger for Soar agents, to replace the Soar Java Debugger. It keeps the interaction window and trace, and adds linked views of working memory, the goal stack, rule matches and a decision timeline with history and conditional breakpoints.
 
-Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or starts one, and has the interaction window, the structured trace and run controls for several agents (stage 1); the working-memory inspector, goal stack, operator preferences (stage 2); and a Rules layout with a rule browser by source file, match counts with the failing condition and its closest WMEs, current instantiations with bindings, firing history, why-not for a WME, in-place rule edits written back to the source file, stop-on-fire and opening Visual Soar (stage 3); and a decision timeline backed by an on-disk history of every decision's working-memory changes, looking back at earlier decisions in every view, re-running to a decision, and conditional breakpoints on decisions, operators, rules, WME patterns, impasses, output, input and repeated operators (stage 4). Stage 5 (Memories and learning) is next.
+Status: stages 1 to 6 of the [design](docs/design/design-proposal.md) are done: the console and structured trace, the state inspectors, rules, the decision timeline with history and breakpoints, memories and learning, and stepping back. It also has Fast Execution, checkpoints and datamap checking. Stage 7 (VS Code and other clients) is for later.
+
+## Download
+
+Installers for Windows, Linux (`.deb`, `.rpm`, AppImage) and macOS are on the [Releases page](https://github.com/johnlaird/Soar-Debugger/releases/latest), together with the user manual as a PDF. The Linux builds need Ubuntu 24.04 or later (or another system with glibc 2.39+). The macOS build is for Apple Silicon and is not signed, so the first time, right-click the app and choose **Open**.
+
+The [user manual](docs/manual/user-manual.md) is also here in the repository, with a [PDF copy](docs/manual/user-manual.pdf); `scripts/manual-pdf.sh` remakes the PDF after the manual changes.
+
+To publish a new release, run the **Release** workflow from the Actions tab with a version tag (such as `v0.2.0`). It takes the installers from the latest successful CI run on `main` (or a run you name), attaches them and the manual, and uses `docs/releases/<tag>.md` as the release notes.
 
 ## Layout
 
