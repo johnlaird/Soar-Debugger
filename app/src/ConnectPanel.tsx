@@ -27,8 +27,8 @@ export type ConnectRequest =
   | { command: "launch"; args: { kernel: EmbeddedKernel; source?: string } }
   | { command: "launch"; args: { checkpoint: string; soarPath: string } };
 
-/** The kernels linked into the debugger, which can step back. */
-export type EmbeddedKernel = "soar-rust" | "soar-rust-lite";
+/** The kernel linked into the debugger, which can step back. */
+export type EmbeddedKernel = "soar-rust";
 
 interface Props {
   busy: boolean;
@@ -38,8 +38,8 @@ interface Props {
 
 /**
  * Shown until the debugger is attached. The first row starts a kernel: CSoar
- * (Soar 9.6's `soar` program), or Soar-Rust or Soar-Rust-Lite inside the
- * debugger (both can step back). Below it is the agent those kernels load,
+ * (Soar 9.6's `soar` program), or Soar-Rust inside the debugger (which
+ * can step back). Below it is the agent those kernels load,
  * and last, attaching to a kernel that already listens for SML connections
  * (an environment, or the Java debugger's kernel).
  */
@@ -123,16 +123,6 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
             Start Soar-Rust
           </button>
         </form>
-        <form onSubmit={embed("soar-rust-lite")} className="card">
-          <h2>Start Soar-Rust-Lite</h2>
-          <p className="muted">
-            Soar-Rust without reinforcement learning, working-memory activation, episodic memory, chunking or SVS. It
-            also runs in the debugger and can step back.
-          </p>
-          <button type="submit" disabled={busy}>
-            Start Soar-Rust-Lite
-          </button>
-        </form>
       </div>
       <div className="card">
         <h2>Agent to load</h2>
@@ -174,7 +164,7 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
       </form>
       <form onSubmit={attach} className="card">
         <h2>Attach to a running kernel</h2>
-        <p className="muted">A kernel already listening for SML connections: CSoar, Soar-Rust or Soar-Rust-Lite.</p>
+        <p className="muted">A kernel already listening for SML connections: CSoar or Soar-Rust.</p>
         <div className="host-row">
           <label>
             Host

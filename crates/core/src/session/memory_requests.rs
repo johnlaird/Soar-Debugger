@@ -98,8 +98,8 @@ impl Session {
     fn modules(&self, req: &Request) -> Outcome {
         let (_, agent) = self.agent_arg(req)?;
         let has_run = self.has_run(&agent)?;
-        // Each module is probed: Soar-Rust and Soar-Rust-Lite answer a
-        // command for a module they were built without with a warning that
+        // Each module is probed: Soar-Rust answers a
+        // command for a module it was built without with a warning that
         // it "is not supported" (see `unsupported`).
         let try_module = |command: &str| self.try_command(&agent, command);
         let smem = match self.try_command(&agent, "smem")? {
@@ -693,9 +693,8 @@ fn subtree<'a>(wmes: &'a [Wme], id: &str, depth: u32, out: &mut Vec<&'a Wme>) {
 }
 
 /// Whether a command's answer says the kernel has no such module or
-/// command: Soar-Rust and Soar-Rust-Lite answer with a warning (not an
-/// error), such as "Warning: 'explain' is not supported in Soar-Lite (the
-/// feature is excluded)."
+/// command: Soar-Rust answers with a warning (not an error), such as
+/// "Warning: 'explain' is not supported (the feature is excluded)."
 pub(crate) fn unsupported(text: &str) -> bool {
     let t = text.trim_start();
     t.starts_with("Warning:") && (t.contains("not supported") || t.contains("not yet implemented"))
@@ -767,7 +766,7 @@ mod tests {
     #[test]
     fn knows_unsupported_answers() {
         assert!(unsupported(
-            "Warning: 'explain' is not supported in Soar-Lite (the feature is excluded)."
+            "Warning: 'explain' is not supported (the feature is excluded)."
         ));
         assert!(unsupported(
             "Warning: print option 'filename' is not yet implemented"

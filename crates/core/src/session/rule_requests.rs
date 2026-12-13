@@ -114,8 +114,8 @@ impl Session {
     }
 
     /// `print --filename <rest>`, or `print <rest>` on a kernel whose `print`
-    /// has no `--filename` (Soar-Rust, Soar-Rust-Lite). The flag says
-    /// whether the kernel named files. (Those kernels answer with a
+    /// has no `--filename` (Soar-Rust). The flag says
+    /// whether the kernel named files. (Such kernels answer with a
     /// warning, which is not an error, so the text is checked too.)
     fn print_with_files(&self, agent: &str, rest: &str) -> Result<(String, bool), String> {
         match self.checked(agent, &format!("print --filename {rest}")) {

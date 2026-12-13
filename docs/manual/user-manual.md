@@ -13,7 +13,7 @@ This manual explains how to use the Soar debugger: how it connects to Soar and w
 7. [Goal stack, working memory and preferences](#7-goal-stack-working-memory-and-preferences)
 8. [Rules](#8-rules)
 9. [Time: the timeline, looking back and breakpoints](#9-time-the-timeline-looking-back-and-breakpoints)
-10. [Stepping back (Soar-Rust and Soar-Rust-Lite)](#10-stepping-back-soar-rust-and-soar-rust-lite)
+10. [Stepping back (Soar-Rust)](#10-stepping-back-soar-rust)
 11. [Memories and learning](#11-memories-and-learning)
 12. [Where the debugger keeps things](#12-where-the-debugger-keeps-things)
 13. [Checkpoints: saving an agent to resume later](#13-checkpoints-saving-an-agent-to-resume-later)
@@ -26,19 +26,18 @@ The debugger has two parts:
 - The **core** (written in Rust) talks to Soar. It sends commands, receives Soar's XML trace, keeps a record of every decision, tests breakpoints and answers questions such as "what is in working memory?" or "why didn't this rule fire?".
 - The **window** (the user interface) shows what the core reports and sends it your requests.
 
-The core can reach three kinds of kernel:
+The core can reach two kinds of kernel:
 
 | Kernel | How the core reaches it | Can step back? |
 | --- | --- | --- |
 | **CSoar** (regular Soar 9.6, written in C++) | Over SML, Soar's network protocol. The debugger either starts Soar's `soar` program or attaches to a kernel that is already running. | No. It can re-run to a decision instead (with `init-soar`). |
 | **Soar-Rust** (Soar in Rust, still in development) | Linked into the debugger itself, so it runs inside the same program. It can also run on its own and be attached to over SML. | Yes, when linked in: the debugger keeps snapshots of the agent. |
-| **Soar-Rust-Lite** (Soar-Rust without reinforcement learning, working-memory activation, episodic memory, chunking or SVS; formerly Soar-Lite) | Linked into the debugger, like Soar-Rust, or attached to over SML. | Yes, when linked in. |
 
 Everything you see comes from the same few sources: the commands you run, Soar's trace, and working memory as Soar reports it after each stop. The debugger records each decision's working-memory changes on disk, which is what lets you look back at earlier decisions.
 
 ## 2. Starting: the connect panel
 
-When the debugger opens, it shows the connect panel. Its first row starts a kernel (CSoar, Soar-Rust or Soar-Rust-Lite); below it is the agent to load, and last, attaching to a kernel that is already running.
+When the debugger opens, it shows the connect panel. Its first row starts a kernel (CSoar or Soar-Rust); below it is the agent to load, and last, attaching to a kernel that is already running.
 
 **Start CSoar.** Runs regular Soar 9.6 and attaches to it. The field names Soar's command-line program. Set it once:
 
@@ -49,13 +48,11 @@ The debugger remembers your choice. When you disconnect or close the debugger, t
 
 **Start Soar-Rust.** Runs Soar-Rust inside the debugger and sources the agent file. Soar-Rust has reinforcement learning, working-memory activation, episodic memory, chunking and SVS, and you can step back. It is still in development.
 
-**Start Soar-Rust-Lite.** Runs Soar-Rust-Lite inside the debugger and sources the agent file. You can step back here too. The epmem, rl and chunk commands are accepted (so agents written for Soar still load) but do nothing.
-
 **Agent to load.** The file sourced into the kernel you start with one of the buttons above. Type a path, or press **Browse…** to pick a `.soar` file in the system's file dialog. Leave it empty to start with an empty agent. The debugger remembers it.
 
 **Resume from a checkpoint.** Starts a kernel from a checkpoint file saved in an earlier run and puts the agent back where it was (section 13).
 
-**Attach to a running kernel.** Connects to a kernel that is already listening for SML connections: an environment that created its kernel with a listener, a kernel that another tool (such as the Java debugger) started, or Soar-Rust's or Soar-Rust-Lite's `soar-sml` program. Give the host and port (12121 is Soar's default).
+**Attach to a running kernel.** Connects to a kernel that is already listening for SML connections: an environment that created its kernel with a listener, a kernel that another tool (such as the Java debugger) started, or Soar-Rust's `soar-sml` program. Give the host and port (12121 is Soar's default).
 
 ## 3. The main window
 
@@ -93,14 +90,14 @@ Everything is linked by one selection: clicking an identifier in the trace, the 
 | **Stop** | Stops a run. |
 | **Fast Execution** | A switch, green while on. It turns off everything that slows a run: the trace, the decision timeline and its recording, breakpoints and per-stop memory sampling. Runs then go about as fast as Soar does without the debugger. See below. |
 | **Watch…** | Sets Soar's watch level (0 to 5), which decides how much of the trace is shown. |
-| **◀ Step back**, **◀◀ Back** | Soar-Rust and Soar-Rust-Lite started from the connect panel only; see section 10. |
+| **◀ Step back**, **◀◀ Back** | Soar-Rust started from the connect panel only; see section 10. |
 
 You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`.
 
 **Fast Execution.** Use it to get an agent quickly to the point you care about, or to time a long run. While it is on:
 
 - Soar traces nothing and sends the debugger no trace events. The trace shows only the agent's own output (`write`), messages, your commands and each run's summary. Watch-level changes are kept and come back when Fast Execution is turned off.
-- Nothing is recorded, so the timeline doesn't grow, and the **record** switch is greyed out. Breakpoints don't stop the agent, and Soar-Rust and Soar-Rust-Lite take no snapshots during the run, so **Step back** can't return to a decision inside a fast run. It can still go back to decisions before it, and those stay exact.
+- Nothing is recorded, so the timeline doesn't grow, and the **record** switch is greyed out. Breakpoints don't stop the agent, and Soar-Rust takes no snapshots during the run, so **Step back** can't return to a decision inside a fast run. It can still go back to decisions before it, and those stay exact.
 - **Stop** still works. After a stop, the goal stack, working memory and statistics show the agent as it is then.
 
 Turning it off brings back your trace settings and starts recording again from that point. The timeline shows a gap where the fast run was. On a small test agent, 5,000 decisions took about 0.04 s with Fast Execution on, about the same as Soar alone, and about 1 s with it off.
@@ -141,7 +138,7 @@ The buttons are kept between sessions.
 The **Rules** layout answers "why didn't this rule fire?".
 
 - **Rule browser:** every rule, grouped by the file it came from, filterable by name and type (propose, apply, elaborate, chunk, justification), with firing counts. **never fired** shows only the rules that have not fired.
-  CSoar reports each rule's file itself. Soar-Rust and Soar-Rust-Lite cannot yet, so the debugger finds the file by reading the files it sourced (the agent file and every file that sources, following `pushd`, `popd` and `cd`). A rule loaded some other way, such as by a `source` the environment ran, shows no file.
+  CSoar reports each rule's file itself. Soar-Rust cannot yet, so the debugger finds the file by reading the files it sourced (the agent file and every file that sources, following `pushd`, `popd` and `cd`). A rule loaded some other way, such as by a `source` the environment ran, shows no file.
 - **Rule view:** the rule's text beside its match counts per condition. The first condition that fails is marked, with the working-memory elements that come closest to matching it.
 - **Instantiations:** for a rule that matches, each match with its variable bindings.
 - **Firing history:** the decisions where the rule fired, linked to the trace and the timeline.
@@ -163,9 +160,9 @@ The **Rules** layout answers "why didn't this rule fire?".
 
 **Breakpoints.** In the breakpoints panel, **+ Add** stops the agent on: a decision number, an operator being selected, a rule firing, a WME pattern appearing or disappearing, an impasse, output, input, or an operator repeating. Breakpoints are kept between sessions.
 
-## 10. Stepping back (Soar-Rust and Soar-Rust-Lite)
+## 10. Stepping back (Soar-Rust)
 
-With Soar-Rust or Soar-Rust-Lite started from the connect panel, the debugger keeps snapshots of the agent (every 50 decisions, and whenever a run starts after a command changed the agent), so it can put the agent back exactly as it was, random choices included.
+With Soar-Rust started from the connect panel, the debugger keeps snapshots of the agent (every 50 decisions, and whenever a run starts after a command changed the agent), so it can put the agent back exactly as it was, random choices included.
 
 - **◀ Step back** puts the agent back one decision.
 - **◀◀ Back** goes back to the latest earlier breakpoint hit, or as far as the snapshots go.
@@ -175,12 +172,12 @@ Running on continues from there. The timeline drops what came after; the trace k
 
 ## 11. Memories and learning
 
-The **Memories** layout has a tab for each memory the kernel has; tabs for modules the kernel lacks are hidden. The debugger asks the kernel which modules it has, so this works the same for CSoar, Soar-Rust and Soar-Rust-Lite.
+The **Memories** layout has a tab for each memory the kernel has; tabs for modules the kernel lacks are hidden. The debugger asks the kernel which modules it has, so this works the same for CSoar and Soar-Rust.
 
 - **Semantic memory:** the long-term identifiers as a tree.
 - **Episodic memory:** stored episodes, and their working memory.
 - **Reinforcement learning:** RL rules and their values, with a chart of how the values change over decisions.
-- **Chunking:** learned chunks and their explanations. Explanations exist only for chunks learned after **Record explanations of new chunks** is on (Soar's `explain all on`), so turn it on before running. Soar-Rust and Soar-Rust-Lite cannot explain chunks yet; there the tab says so and shows each chunk's rule.
+- **Chunking:** learned chunks and their explanations. Explanations exist only for chunks learned after **Record explanations of new chunks** is on (Soar's `explain all on`), so turn it on before running. Soar-Rust cannot explain chunks yet; there the tab says so and shows each chunk's rule.
 - **Statistics:** decision and firing counts, time per phase, firings per rule (click a rule to open it), and two graphs:
   - **Msec per decision:** the kernel's CPU time per decision, measured between stops (each stop is a point; step or run in smaller pieces for more points).
   - **Rule firings and tokens:** rule firings per decision (every decision when the history is recorded, otherwise between stops), against the rete's tokens on their own scale.
@@ -204,14 +201,14 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 
 **Checkpoint…** in the toolbar saves the current agent, as it is now, to a file you choose. In a later run, **Resume from a checkpoint** on the connect panel starts the same kind of kernel (CSoar uses the program set under **Start CSoar**), puts the agent back at the saved decision and phase, and stops there. You can then run on, look at its state, or save another checkpoint.
 
-**How it works.** None of the kernels can write their state to a file, so a checkpoint is a recipe: the files sourced, the rules edited and the commands typed (each with the decision and phase at which it happened), the random seed and the working directory. Resuming replays that recipe with the trace off, so it takes about as long as running the agent to that point without tracing. Working memory, timetags and later random choices come out exactly as they were. For CSoar, the debugger gives each agent it starts a random seed of its own (with `srand`) so that the run can be repeated; Soar-Rust and Soar-Rust-Lite always start from the same seed.
+**How it works.** None of the kernels can write their state to a file, so a checkpoint is a recipe: the files sourced, the rules edited and the commands typed (each with the decision and phase at which it happened), the random seed and the working directory. Resuming replays that recipe with the trace off, so it takes about as long as running the agent to that point without tracing. Working memory, timetags and later random choices come out exactly as they were. For CSoar, the debugger gives each agent it starts a random seed of its own (with `srand`) so that the run can be repeated; Soar-Rust always starts from the same seed.
 
 **Limits.**
 
-- Only agents in a kernel the debugger started (Start CSoar, Soar-Rust or Soar-Rust-Lite) can be checkpointed. An attached kernel may have had input from an environment that the debugger never saw, so **Checkpoint…** is not shown.
+- Only agents in a kernel the debugger started (Start CSoar or Soar-Rust) can be checkpointed. An attached kernel may have had input from an environment that the debugger never saw, so **Checkpoint…** is not shown.
 - The agent's files must be unchanged. The checkpoint records a fingerprint of each file it sourced and warns when one has changed (files that those files source are not checked).
 - Semantic or episodic memory kept in a database file is read as it is when you resume, so it can differ. The debugger warns when the agent set such a file.
-- One agent per checkpoint. The timeline starts at the restored decision; with Soar-Rust or Soar-Rust-Lite you can still step back before it, because the replay keeps snapshots.
+- One agent per checkpoint. The timeline starts at the restored decision; with Soar-Rust you can still step back before it, because the replay keeps snapshots.
 - The file is JSON (`format: soar-debugger-checkpoint`), so you can read what it will replay.
 
 ## 14. The datamap: checking working memory and coverage
@@ -233,7 +230,7 @@ Things to know:
 - WMEs the architecture makes, such as the state's own links and memory results, are never flagged.
 - Checking needs the kernel to report WME changes and preferences. While a datamap is loaded the debugger turns these on in the kernel; your own trace settings still decide what the trace shows. This makes runs somewhat slower. Nothing is checked during **Fast Execution**.
 - **Clear** forgets the issues and the coverage counts so far. `init-soar` keeps them, so you can collect several runs together.
-- It works with CSoar, Soar-Rust and Soar-Rust-Lite.
+- It works with CSoar and Soar-Rust.
 
 **Coverage.** The Coverage tab works like code coverage for the datamap. It counts every attribute in the datamap (leaving out the memory links `^epmem`, `^smem` and `^reward-link`, and `^superstate` and `^top-state`) and lists:
 

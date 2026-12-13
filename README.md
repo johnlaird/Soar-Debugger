@@ -2,7 +2,15 @@
 
 A new standalone debugger for Soar agents, to replace the Soar Java Debugger. It keeps the interaction window and trace, and adds linked views of working memory, the goal stack, rule matches and a decision timeline with history and conditional breakpoints.
 
-Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or starts one, and has the interaction window, the structured trace and run controls for several agents (stage 1); the working-memory inspector, goal stack, operator preferences (stage 2); and a Rules layout with a rule browser by source file, match counts with the failing condition and its closest WMEs, current instantiations with bindings, firing history, why-not for a WME, in-place rule edits written back to the source file, stop-on-fire and opening Visual Soar (stage 3); and a decision timeline backed by an on-disk history of every decision's working-memory changes, looking back at earlier decisions in every view, re-running to a decision, and conditional breakpoints on decisions, operators, rules, WME patterns, impasses, output, input and repeated operators (stage 4). Stage 5 (Memories and learning) is next.
+Status: stages 1 to 6 of the [design](docs/design/design-proposal.md) are done: the console and structured trace, the state inspectors, rules, the decision timeline with history and breakpoints, memories and learning, and stepping back. It also has Fast Execution, checkpoints and datamap checking. Stage 7 (VS Code and other clients) is for later.
+
+## Download
+
+Installers for Windows, Linux (`.deb`, `.rpm`, AppImage) and macOS are on the [Releases page](https://github.com/johnlaird/Soar-Debugger/releases/latest), together with the user manual as a PDF. The Linux builds need Ubuntu 24.04 or later (or another system with glibc 2.39+). The macOS build is for Apple Silicon and is not signed, so the first time, right-click the app and choose **Open**.
+
+The [user manual](docs/manual/user-manual.md) is also here in the repository, with a [PDF copy](docs/manual/user-manual.pdf); `scripts/manual-pdf.sh` remakes the PDF after the manual changes.
+
+To publish a new release, run the **Release** workflow from the Actions tab with a version tag (such as `v0.2.0`). It takes the installers from the latest successful CI run on `main` (or a run you name), attaches them and the manual, and uses `docs/releases/<tag>.md` as the release notes.
 
 ## Layout
 
@@ -17,12 +25,12 @@ Status: stage 4 (Time). The debugger attaches to Soar 9.6 kernels over SML, or s
 
 The [user manual](docs/manual/user-manual.md) explains the debugger in full.
 
-The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** or **Start Soar-Rust-Lite** (both linked into the debugger, and both can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
+The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** (linked into the debugger, and can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
 
 Then:
 
 - **Run controls**: step a phase, step a decision, run N decisions, run, stop; a watch-level menu; the decision counter and a running light.
-- **Stepping back** (embedded Soar-Rust and Soar-Rust-Lite only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
+- **Stepping back** (embedded Soar-Rust only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
 - **Agents**: one tab per agent in the kernel; `+` creates another. Each agent has its own trace and prompt.
 - **Source…** in the toolbar picks a `.soar` file in the system dialog and sources it.
 - **Command buttons** below the prompt run Soar commands, like the Java debugger's; **Edit buttons** adds, edits and removes them, and they are kept between sessions.
@@ -39,7 +47,7 @@ You need Rust (stable, 1.85 or later), Node.js 22 and, on Linux, the WebView lib
 sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 ```
 
-The core links Soar-Rust and Soar-Rust-Lite from their public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml`: Soar-Rust-Lite is that repository's default build, Soar-Rust its build with the `soar-rust` feature. The debugger's own `soar-rust` and `soar-lite` features (both on by default) choose which are linked in.
+The core links Soar-Rust from its public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml` and built with that repository's `soar-rust` feature. The debugger's own `soar-rust` feature (on by default) links it in.
 
 Then:
 
@@ -77,7 +85,7 @@ Without `SOAR_BIN` that test is skipped. CI builds Soar 9.6.5 and runs it.
 ## Decisions so far (10 December 2026)
 
 - Rust core with a TypeScript user interface, packaged with Tauri 2.
-- The core connects to Soar 9.6 kernels and to Soar-Lite through SML; Soar-Lite can also be linked in directly.
+- The core connects to Soar 9.6 kernels and to Soar-Rust through SML; Soar-Rust can also be linked in directly.
 - The core's client protocol follows the Debug Adapter Protocol, so Visual Soar and, later, IDEs such as VS Code can attach to it. The standalone debugger remains the main tool.
 - The task panel's conventions file lives in the Soar library. (The task panel was taken out on 12 December 2026 and is on the to-do list for later.)
 

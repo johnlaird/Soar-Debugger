@@ -1,14 +1,11 @@
-//! Embedded kernels (stage 6): Soar-Rust and Soar-Rust-Lite linked into the
-//! debugger, with snapshots for true stepping back.
+//! Embedded kernel (stage 6): Soar-Rust linked into the debugger, with
+//! snapshots for true stepping back.
 //!
-//! Both come from johnlaird/Soar-Lite-Rust: Soar-Rust-Lite is its default
-//! build, Soar-Rust the build with the `soar-rust` feature (Soar-Rust-Lite plus
-//! RL, working-memory activation, episodic memory, chunking and SVS). Cargo
-//! links them as two crates, `soar_core` and `soar_rust_core`, and the same
-//! adapter code (`kernel.rs`) is compiled once for each, in [`lite`] and
-//! [`rust`].
+//! Soar-Rust comes from johnlaird/Soar-Lite-Rust, built with its `soar-rust`
+//! feature, and is linked as the crate `soar_rust_core`. The adapter code
+//! (`kernel.rs`) is compiled in [`rust`].
 //!
-//! The kernels' agents (`cli::Agent`) are not `Send`, so they live
+//! The kernel's agents (`cli::Agent`) are not `Send`, so they live
 //! on one worker thread, which takes jobs from the adapter's methods. A run
 //! occupies the worker until it ends; meanwhile `stop` works through a flag
 //! the run checks at every interrupt check and decision, and the agent list
@@ -50,15 +47,6 @@ impl Default for SnapshotPolicy {
     }
 }
 
-/// Embedded Soar-Rust-Lite.
-#[cfg(feature = "soar-lite")]
-pub mod lite {
-    use soar_core as soar;
-    const PRODUCT: &str = "Soar-Rust-Lite";
-    const THREAD: &str = "soar-rust-lite";
-    include!("kernel.rs");
-}
-
 /// Embedded Soar-Rust.
 #[cfg(feature = "soar-rust")]
 pub mod rust {
@@ -66,15 +54,4 @@ pub mod rust {
     const PRODUCT: &str = "Soar-Rust";
     const THREAD: &str = "soar-rust";
     include!("kernel.rs");
-}
-
-#[cfg(all(test, feature = "soar-lite", feature = "soar-rust"))]
-mod tests {
-    /// The two dependencies stay apart: Cargo has not merged them, so only
-    /// Soar-Rust has the `soar-rust` feature.
-    #[test]
-    fn two_builds_linked() {
-        assert_eq!(soar_rust_core::PRODUCT, "Soar-Rust");
-        assert_ne!(soar_core::PRODUCT, "Soar-Rust");
-    }
 }

@@ -1,0 +1,85 @@
+name: Release
+
+# Publishes a GitHub Release from the installers a CI run already built,
+# with the user manual attached as Markdown and PDF.
+# Run it from the Actions tab (Run workflow), giving the tag (such as v0.1.0)
+# and, optionally, the CI run whose installers to publish. Without a run, it
+# uses the latest successful CI run on main. The tag is made at that run's
+# commit. Release notes come from docs/releases/<tag>.md when it exists.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag, such as v0.1.0
+        required: true
+      run_id:
+        description: CI run whose installers to publish (default, latest successful CI run on main)
+        required: false
+      prerelease:
+        description: Mark as a pre-release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Pick the CI run
+        id: run
+        run: |
+          run_id="${{ inputs.run_id }}"
+          if [ -z "$run_id" ]; then
+            run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&event=push&per_page=1" --jq '.workflow_runs[0].id')
+          fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq '.head_sha')
+          echo "CI run $run_id, commit $sha"
+          echo "id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # The scripts, notes and manual come from main; the tag goes on the run's commit.
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+          pattern: soar-debugger-*
+          path: artifacts
+
+      - name: Build the manual PDF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pandoc
+          mkdir -p dist
+          CHROME=$(command -v google-chrome) scripts/manual-pdf.sh dist/user-manual.pdf
+
+      - name: Gather the files
+        run: |
+          mkdir -p dist
+          find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+            -exec sh -c 'for f; do cp "$f" "dist/$(basename "$f" | tr " " "-")"; done' sh {} +
+          cp docs/manual/user-manual.md dist/user-manual.md
+          ls -l dist
+          for ext in exe dmg deb rpm AppImage; do
+            ls dist/*."$ext" >/dev/null 2>&1 || { echo "no .$ext installer in run ${{ steps.run.outputs.id }}" >&2; exit 1; }
+          done
+
+      - name: Publish the release
+        run: |
+          notes=docs/releases/$TAG.md
+          [ -f "$notes" ] || { echo "Installers from CI run ${{ steps.run.outputs.id }}." > /tmp/notes.md; notes=/tmp/notes.md; }
+          pre=""
+          [ "${{ inputs.prerelease }}" = "true" ] && pre="--prerelease"
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "${{ steps.run.outputs.sha }}" \
+            --title "Soar Debugger ${TAG#v}" \
+            --notes-file "$notes" $pre
