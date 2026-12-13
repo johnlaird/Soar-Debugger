@@ -196,6 +196,12 @@ struct AgentThread {
     /// Kernel time, firings and token memory sampled at stops, for the
     /// Statistics graphs.
     perf_series: Vec<PerfSample>,
+    /// Each decision's live rete tokens, from the kernel's per-cycle table
+    /// (`stats --track`; Soar-Rust), for the Statistics graph.
+    token_series: Vec<(u64, u64)>,
+    /// Whether the kernel's per-cycle table gives tokens: `None` until
+    /// probed at the first run.
+    token_track: Option<bool>,
     /// Checks working memory against the Visual Soar datamap, once one is
     /// loaded.
     datamap: Option<Checker>,
@@ -313,6 +319,8 @@ impl State {
             rl_series: Vec::new(),
             journal: None,
             perf_series: Vec::new(),
+            token_series: Vec::new(),
+            token_track: None,
             datamap: self.datamap.as_ref().map(|_| Checker::new()),
         });
         self.threads.last_mut().expect("just pushed")
@@ -1037,6 +1045,9 @@ impl Session {
             let thread = state.thread_by_name(agent);
             (recording, thread.wm_dirty, thread.user_trace)
         };
+        if is_run {
+            self.shared.probe_tokens();
+        }
         if is_run && recording && wm_dirty {
             // Working memory may have changed since the last keyframe.
             let _ = self.shared.refresh_state(agent);
@@ -1077,6 +1088,7 @@ impl Session {
                 thread.previous = None;
                 thread.rl_series.clear();
                 thread.perf_series.clear();
+                thread.token_series.clear();
                 thread.last_run = None;
                 if let Some(check) = thread.datamap.as_mut() {
                     check.needs_seed = true;
@@ -2164,6 +2176,69 @@ mod tests {
             assert_eq!(report["fast"], true);
             assert_eq!(report["issues"], json!([]), "{report}");
         }
+    }
+
+    /// Soar-Rust counts each decision's rete tokens in its per-cycle table:
+    /// the debugger turns tracking on before the first run and graphs every
+    /// decision, reading only what is new at each stop. Going back drops the
+    /// decisions that are run again.
+    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    #[test]
+    fn embedded_kernels_give_tokens_per_decision() {
+        let mut kernels = Vec::new();
+        #[cfg(feature = "soar-lite")]
+        kernels.push("soar-rust-lite");
+        #[cfg(feature = "soar-rust")]
+        kernels.push("soar-rust");
+        for kernel in kernels {
+            let rules = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/agents/water-jug-lookahead.soar"
+            );
+            let mut h = Harness::empty();
+            h.ok("launch", json!({"kernel": kernel, "source": rules}));
+            h.ok("soar/run", json!({"unit": "decision", "count": 5}));
+            h.wait_event("stopped");
+            let stats = h.ok("soar/stats", json!({}));
+            let tokens = stats["tokens"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{stats}"));
+            let decisions: Vec<u64> = tokens.iter().map(|p| p[0].as_u64().unwrap()).collect();
+            // A run by decisions stops before the last one's apply phase; its
+            // row comes at the end of its cycle, with the next stop.
+            assert_eq!(decisions, [1, 2, 3, 4], "{kernel}: {stats}");
+            assert!(tokens.iter().all(|p| p[1].as_u64().unwrap() > 0), "{stats}");
+            h.ok("soar/run", json!({"unit": "decision", "count": 3}));
+            h.wait_event("stopped");
+            let stats = h.ok("soar/stats", json!({}));
+            let decisions: Vec<u64> = stats["tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p[0].as_u64().unwrap())
+                .collect();
+            assert_eq!(decisions, (1..=7).collect::<Vec<_>>(), "{stats}");
+            // The kernel's own table holds only what came since the last stop.
+            let table = h.ok(
+                "evaluate",
+                json!({"expression": "stats --cycle-csv", "context": "repl"}),
+            );
+            assert_eq!(
+                table["result"].as_str().unwrap().trim().lines().count(),
+                1,
+                "{table}"
+            );
+        }
+    }
+
+    /// Kernels without a tokens column (CSoar, the fake kernel) give none.
+    #[test]
+    fn no_tokens_without_a_tokens_column() {
+        let mut h = Harness::new();
+        h.ok("soar/run", json!({"unit": "decision", "count": 3}));
+        h.wait_event("stopped");
+        let stats = h.ok("soar/stats", json!({}));
+        assert!(stats.get("tokens").is_none(), "{stats}");
     }
 
     /// Soar-Rust and Soar-Rust-Lite have no `print --filename`: the rule

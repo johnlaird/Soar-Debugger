@@ -18,8 +18,8 @@ roxmltree = "0.21"
 # default build, Soar-Rust the one with the `soar-rust` feature. Cargo would
 # merge the two dependencies (and their features) if they named the commit the
 # same way, so Soar-Rust names it by its short hash. Bump both together.
-soar-core = { git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7276c1ba8702bb9e48d2d412fa6b3a3e42a52f95", optional = true }
-soar-rust-core = { package = "soar-core", git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7276c1b", features = ["soar-rust"], optional = true }
+soar-core = { git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7792df520c8b22a8db4f21600094ce689a4d5400", optional = true }
+soar-rust-core = { package = "soar-core", git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7792df5", features = ["soar-rust"], optional = true }
 
 [features]
 default = ["soar-lite", "soar-rust"]

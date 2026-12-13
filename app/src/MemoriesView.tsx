@@ -17,6 +17,7 @@ import {
   firingsLine,
   firingsPerStopLine,
   msPerDecisionLine,
+  tokenCountLine,
   tokenLine,
   type ChunksReply,
   type EpmemReply,
@@ -668,7 +669,12 @@ function Statistics({
   const [picked, setPicked] = useState<string[]>([]);
   const series = useMemo(() => data?.series ?? [], [data]);
   const msLine = useMemo(() => msPerDecisionLine(series), [series]);
-  const tokens = useMemo(() => tokenLine(series), [series]);
+  // Rete tokens at every decision where the kernel counts them (Soar-Rust);
+  // otherwise CSoar's token memory at each stop.
+  const counts = useMemo(() => tokenCountLine(data?.tokens ?? []), [data]);
+  const memory = useMemo(() => tokenLine(series), [series]);
+  const tokens = counts.length ? counts : memory;
+  const tokenName = counts.length ? "Rete tokens" : "Token memory (KB)";
   // Firings per decision from the history where it was recorded, which
   // has every decision; otherwise between stops.
   const fired = useMemo(() => {
@@ -716,22 +722,22 @@ function Statistics({
           ) : (
             <p className="muted">Kernel time per decision between stops; run or step the agent to see it.</p>
           )}
-          <h3>Rule firings and token memory</h3>
+          <h3>Rule firings and tokens</h3>
           {fired.length || tokens.length ? (
             <LineChart
               lines={[
                 { name: "Rule firings per decision", points: fired },
-                { name: "Token memory (KB)", points: tokens, right: true },
+                { name: tokenName, points: tokens, right: true },
               ]}
-              label="Rule firings per decision and token memory"
+              label="Rule firings per decision and tokens"
               height={120}
               legend
             />
           ) : (
-            <p className="muted">Firings per decision and the rete's token memory; run or step the agent to see them.</p>
+            <p className="muted">Firings per decision and the rete's tokens; run or step the agent to see them.</p>
           )}
-          {series.length > 0 && tokens.length === 0 && (
-            <p className="muted small">This kernel does not report its token memory.</p>
+          {series.length > 0 && tokens.length === 0 && !data.tokens && (
+            <p className="muted small">This kernel does not report its tokens.</p>
           )}
         </div>
         <div>
