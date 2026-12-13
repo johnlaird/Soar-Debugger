@@ -30,7 +30,7 @@ function remember(path: string) {
  * outside the desktop app).
  */
 export async function pickPath(
-  what: "soar-file" | "json" | "checkpoint" | "program" | "folder",
+  what: "soar-file" | "json" | "checkpoint" | "program" | "folder" | "vsa",
   title: string,
 ): Promise<string | null> {
   try {
@@ -38,7 +38,7 @@ export async function pickPath(
       title,
       directory: what === "folder",
       multiple: false,
-      defaultPath: what === "soar-file" ? lastDir() : undefined,
+      defaultPath: what === "soar-file" || what === "vsa" ? lastDir() : undefined,
       filters:
         what === "soar-file"
           ? SOAR_FILES
@@ -46,7 +46,12 @@ export async function pickPath(
             ? CHECKPOINT_FILES
             : what === "json"
               ? [{ name: "JSON files", extensions: ["json"] }]
-              : undefined,
+              : what === "vsa"
+                ? [
+                    { name: "Visual Soar projects", extensions: ["json", "vsa"] },
+                    { name: "All files", extensions: ["*"] },
+                  ]
+                : undefined,
     });
     const path = typeof picked === "string" ? picked : null;
     if (path && what === "soar-file") remember(path);

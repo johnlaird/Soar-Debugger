@@ -921,7 +921,8 @@ a.id.selected,
 }
 
 .window.layout-rules,
-.window.layout-memories {
+.window.layout-memories,
+.window.layout-datamap {
   grid-template-columns: 1fr;
   grid-template-rows: auto 1fr;
   grid-template-areas:
@@ -2059,4 +2060,61 @@ textarea:focus-visible {
 
 .run-controls .fast-toggle[aria-pressed="true"]:hover {
   background: linear-gradient(#46c35a, #2c974b);
+}
+
+/* ---- Datamap layout ---- */
+
+.datamap-project {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid #eaeef2;
+}
+
+.datamap-project p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.datamap-project button {
+  margin-bottom: 4px;
+}
+
+.datamap-issues td {
+  vertical-align: top;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: calc(12 / 13 * 1rem);
+  white-space: nowrap;
+}
+
+.badge.attribute {
+  background: #ffebe9;
+  color: #a40e26;
+}
+
+.badge.value {
+  background: #fff8c5;
+  color: #7d4e00;
+}
+
+.datamap-coverage details {
+  margin: 10px 0;
+}
+
+.coverage-list {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.coverage-list li {
+  margin: 2px 0;
+}
+
+.tested-value {
+  font-weight: 600;
+  text-decoration: underline dotted;
 }

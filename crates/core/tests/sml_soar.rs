@@ -751,3 +751,41 @@ fn checkpoints_over_sml() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn datamap_over_sml() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    let agent_file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/agents/datamap/counter/rules.soar"
+    );
+    let mut c = Client::new();
+    c.ok("launch", json!({"soarPath": soar, "source": agent_file}));
+    let report = c.ok("soar/datamap", json!({}));
+    assert_eq!(report["loaded"], true, "{report}");
+    assert_eq!(report["rules"], 5, "{report}");
+    c.ok("soar/run", json!({"unit": "decision", "count": 8}));
+    c.wait_event("stopped", Duration::from_secs(60));
+    let report = c.ok("soar/datamap", json!({"coverage": true}));
+    let issues = report["issues"].as_array().unwrap();
+    let find = |attr: &str| {
+        issues
+            .iter()
+            .find(|i| i["attr"] == attr)
+            .unwrap_or_else(|| panic!("no {attr} issue: {report}"))
+            .clone()
+    };
+    let colour = find("colour");
+    assert_eq!(colour["kind"], "attribute");
+    assert_eq!(colour["rules"], json!(["count*colour"]));
+    let count = find("count");
+    assert_eq!(count["kind"], "value");
+    assert_eq!(count["expected"], "an integer from 0 to 3");
+    assert_eq!(count["rules"], json!(["count*up"]));
+    assert_eq!(issues.len(), 2, "{report}");
+    let never = &report["coverage"]["neverCreated"];
+    assert_eq!(never[0]["path"], "top state ^unused", "{report}");
+}

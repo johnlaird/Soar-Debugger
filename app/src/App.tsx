@@ -14,6 +14,7 @@ import {
   type Transport,
 } from "./protocol";
 import { isStopCommand } from "./soarText";
+import { DatamapView } from "./DatamapView";
 import { MemoriesView } from "./MemoriesView";
 import { RulesView } from "./RulesView";
 import { GoalStack, Inspector } from "./StateViews";
@@ -67,7 +68,7 @@ export function App({ transport }: { transport: Transport }) {
   const [selection, setSelection] = useState<Selection>({});
   const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
   // Stage 3: the rules layout, and a rule to open in it.
-  const [layout, setLayout] = useState<"debug" | "rules" | "memories">("debug");
+  const [layout, setLayout] = useState<"debug" | "rules" | "memories" | "datamap">("debug");
   const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
   // The rule whose matches the Run layout's Rule matches tab shows; `n`
   // changes only when a rule is picked there, which opens the tab.
@@ -400,6 +401,9 @@ export function App({ transport }: { transport: Transport }) {
           <button type="button" role="tab" aria-selected={layout === "memories"} onClick={() => setLayout("memories")}>
             Memories
           </button>
+          <button type="button" role="tab" aria-selected={layout === "datamap"} onClick={() => setLayout("datamap")}>
+            Datamap
+          </button>
         </div>
         <nav className="agent-tabs" aria-label="Agents">
           {threads.map((t) => (
@@ -686,6 +690,32 @@ export function App({ transport }: { transport: Transport }) {
                 setLayout("debug");
               }}
               onNotice={setNotice}
+            />
+          ) : (
+            <p className="muted panel">The kernel has no agents.</p>
+          )}
+          {noticeBox}
+        </main>
+      )}
+
+      {layout === "datamap" && (
+        <main className="rules-area">
+          {current !== null ? (
+            <DatamapView
+              key={current}
+              client={client}
+              threadId={current}
+              version={stateTick.n}
+              onNotice={setNotice}
+              onRule={showRule}
+              onSelectId={(id) => {
+                setSelection({ id });
+                setLayout("debug");
+              }}
+              onShowDecision={(d) => {
+                lookBack(d === decision ? null : d);
+                setLayout("debug");
+              }}
             />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>

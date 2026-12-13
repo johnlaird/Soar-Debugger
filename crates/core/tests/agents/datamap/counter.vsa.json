@@ -1,0 +1,21 @@
+{
+  "version": "6",
+  "datamap": {
+    "rootId": "1",
+    "vertices": [
+      {"id": "1", "type": "SOAR_ID", "outEdges": [
+        {"name": "count", "toId": "2", "comment": "how far it has counted"},
+        {"name": "operator", "toId": "5"},
+        {"name": "superstate", "toId": "3"},
+        {"name": "type", "toId": "4"},
+        {"name": "unused", "toId": "2"}]},
+      {"id": "2", "type": "INTEGER", "min": 0, "max": 3},
+      {"id": "3", "type": "ENUMERATION", "choices": ["nil"]},
+      {"id": "4", "type": "ENUMERATION", "choices": ["state"]},
+      {"id": "5", "type": "SOAR_ID", "outEdges": [{"name": "name", "toId": "6"}]},
+      {"id": "6", "type": "ENUMERATION", "choices": ["init", "up"]}
+    ]
+  },
+  "layout": {"type": "OPERATOR_ROOT", "name": "counter", "id": "r", "folder": "counter", "children": [
+    {"type": "FILE", "name": "rules", "id": "f", "file": "rules.soar"}]}
+}

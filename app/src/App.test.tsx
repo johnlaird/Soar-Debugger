@@ -326,6 +326,52 @@ function fakeCore(): FakeCore {
           return [ok({ path: "/home/u/.soar-debugger/runs/soar1-1.json" })];
         case "soar/setFast":
           return [ok({ fast: args.fast as boolean })];
+        case "soar/datamap":
+          return [
+            ok({
+              loaded: true,
+              project: "/agents/counter.vsa.json",
+              rules: 5,
+              files: 1,
+              missingFiles: 0,
+              fast: false,
+              checked: 40,
+              unmapped: [],
+              issues: [
+                {
+                  kind: "value",
+                  path: "top state",
+                  attr: "count",
+                  values: ["4", "5"],
+                  expected: "an integer from 0 to 3",
+                  rules: ["count*up"],
+                  environment: false,
+                  count: 2,
+                  firstDecision: 4,
+                  lastDecision: 5,
+                  example: { timetag: 30, id: "S1", attr: "count", value: "5" },
+                },
+              ],
+              ...(args.coverage
+                ? {
+                    coverage: {
+                      attributes: 4,
+                      created: 3,
+                      tested: 3,
+                      neverCreated: [{ path: "top state ^unused", created: false, tested: false }],
+                      createdNotTested: [],
+                      testedNotCreated: [],
+                      unseenValues: [
+                        { path: "top state ^mode", created: true, tested: true, unseenValues: ["wait"], testedUnseen: ["wait"] },
+                      ],
+                      rules: 5,
+                      files: 1,
+                      missingFiles: 0,
+                    },
+                  }
+                : {}),
+            }),
+          ];
         default:
           return [ok()];
       }
@@ -713,6 +759,26 @@ describe("App", () => {
     expect(screen.getByRole("tab", { name: "Rules" }).getAttribute("aria-selected")).toBe("true");
     const view = await screen.findByRole("region", { name: "Rule view" });
     await waitFor(() => expect(view.textContent).toContain("rl*right"));
+  });
+
+  it("lists datamap issues with their rules, and coverage", async () => {
+    await attached();
+    fireEvent.click(screen.getByRole("tab", { name: "Datamap" }));
+    const issues = await screen.findByRole("region", { name: "Datamap issues" });
+    await within(issues).findByText("top state ^count");
+    expect(within(issues).getByText("wrong value")).toBeTruthy();
+    expect(within(issues).getByText("expected an integer from 0 to 3")).toBeTruthy();
+    expect(screen.getByText("counter.vsa.json")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Coverage" }));
+    const coverage = await screen.findByRole("region", { name: "Datamap coverage" });
+    await within(coverage).findByText(/3 of 4 datamap attributes created/);
+    expect(within(coverage).getByText("top state ^unused")).toBeTruthy();
+
+    // The rule that made the WME opens in the Rules layout.
+    fireEvent.click(screen.getByRole("tab", { name: "Issues (1)" }));
+    fireEvent.click(await screen.findByText("count*up"));
+    expect(screen.getByRole("tab", { name: "Rules" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("sources a file picked with the dialog", async () => {
