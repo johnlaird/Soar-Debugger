@@ -558,7 +558,7 @@ button:disabled {
 
 /* ---- Connect ---- */
 
-/* One column of rows: the three kernels side by side, then the agent to
+/* One column of rows: the two kernels side by side, then the agent to
    load, then attaching to a running kernel. */
 .connect {
   grid-area: center;

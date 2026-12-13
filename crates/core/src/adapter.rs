@@ -1,7 +1,7 @@
 //! Kernel adapters: the only part of the core that talks to a Soar kernel.
 //!
 //! Views and clients never reach a kernel directly; switching from Soar 9.6
-//! to Soar-Lite changes only which [`KernelAdapter`] the session holds.
+//! to Soar-Rust changes only which [`KernelAdapter`] the session holds.
 //!
 //! Adapters are shared between threads: a run blocks the thread that asked
 //! for it, while another thread can still stop it or type commands. Anything
@@ -79,9 +79,9 @@ pub enum AdapterError {
 /// Information about the connected kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelInfo {
-    /// For example "Soar 9.6.3" or "Soar-Lite 0.4".
+    /// For example "Soar 9.6.3" or "Soar-Rust 0.0.3 (embedded)".
     pub name: String,
-    /// Whether the adapter can restore earlier decisions (embedded Soar-Lite).
+    /// Whether the adapter can restore earlier decisions (embedded Soar-Rust).
     pub supports_step_back: bool,
 }
 
@@ -185,11 +185,11 @@ pub trait KernelAdapter: Send + Sync {
     }
 
     /// Puts the agent back as it was at the end of decision `decision`, so
-    /// that running on continues from there (stage 6, embedded Soar-Lite).
+    /// that running on continues from there (stage 6, embedded Soar-Rust).
     /// Returns the decision reached.
     fn restore(&self, _agent: &str, _decision: u64) -> Result<u64, AdapterError> {
         Err(AdapterError::Command(
-            "this kernel cannot step back; launch embedded Soar-Lite for that".to_owned(),
+            "this kernel cannot step back; start Soar-Rust for that".to_owned(),
         ))
     }
 
@@ -558,8 +558,8 @@ impl KernelAdapter for FakeKernel {
                 }
                 Ok(CommandOutput::ok(out))
             }
-            // Like Soar-Lite: no episodic memory, RL or chunking. Semantic
-            // memory is there but off.
+            // A kernel built without episodic memory, RL or chunking.
+            // Semantic memory is there but off.
             ["epmem" | "rl" | "chunk" | "explain", ..] => Ok(CommandOutput::error(format!(
                 "unknown command: {}",
                 words[0]

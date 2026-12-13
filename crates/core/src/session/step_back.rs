@@ -1,9 +1,9 @@
-//! Stepping back (stage 6): embedded Soar-Rust and Soar-Rust-Lite, and the requests that put
+//! Stepping back (stage 6): embedded Soar-Rust, and the requests that put
 //! the agent back at an earlier decision.
 //!
 //! | Request | Does |
 //! | --- | --- |
-//! | `launch` `{kernel: "soar-rust" \| "soar-rust-lite", agent?, source?, snapshotEvery?, snapshotsKept?}` | runs Soar-Rust or Soar-Rust-Lite in the debugger's process and sources the files (`"soar-lite"` still means Soar-Rust-Lite) |
+//! | `launch` `{kernel: "soar-rust", agent?, source?, snapshotEvery?, snapshotsKept?}` | runs Soar-Rust in the debugger's process and sources the files |
 //! | `stepBack` `{threadId}` | back one decision |
 //! | `reverseContinue` `{threadId}` | back to the latest earlier decision where a breakpoint was hit, or to the earliest one that can be restored |
 //! | `soar/restoreTo` `{threadId, decision}` | back to the end of `decision` |
@@ -41,9 +41,8 @@ impl Session {
         })
     }
 
-    /// Starts an embedded kernel: Soar-Rust (`kernel: "soar-rust"`) or
-    /// Soar-Rust-Lite (`"soar-rust-lite"`, or `"soar-lite"` as before).
-    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    /// Starts the embedded kernel, Soar-Rust (`kernel: "soar-rust"`).
+    #[cfg(feature = "soar-rust")]
     pub(super) fn launch_embedded(&self, req: &Request) -> Outcome {
         use crate::adapter::KernelAdapter;
         use crate::embedded::SnapshotPolicy;
@@ -62,25 +61,17 @@ impl Session {
                 crate::embedded::rust::EmbeddedAdapter::start(agent, policy)
                     .map_err(|e| e.to_string())?,
             ),
-            #[cfg(feature = "soar-lite")]
-            Some("soar-rust-lite" | "soar-lite") => Arc::new(
-                crate::embedded::lite::EmbeddedAdapter::start(agent, policy)
-                    .map_err(|e| e.to_string())?,
-            ),
             Some(k) => return Err(format!("this build of the debugger does not include {k}")),
             None => return Err("launch needs a kernel".to_owned()),
         };
         let mut body = self.install(adapter, None).map_err(|e| e.to_string())?;
-        self.start_journals(match args.get("kernel").and_then(Value::as_str) {
-            Some("soar-rust") => "soar-rust",
-            _ => "soar-rust-lite",
-        });
+        self.start_journals("soar-rust");
         body["soar"]["checkpoints"] = json!(true);
         self.source_files(req)?;
         Ok(body)
     }
 
-    #[cfg(not(any(feature = "soar-lite", feature = "soar-rust")))]
+    #[cfg(not(feature = "soar-rust"))]
     pub(super) fn launch_embedded(&self, req: &Request) -> Outcome {
         let kernel = req
             .arguments

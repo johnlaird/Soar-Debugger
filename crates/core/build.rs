@@ -1,6 +1,6 @@
 //! Soar-Rust's SVS formats numbers with the C library's `snprintf`. With
 //! MSVC that function is defined inline in the C headers, so Rust code finds
-//! it only in `legacy_stdio_definitions.lib`. (Soar-Lite-Rust's own Windows
+//! it only in `legacy_stdio_definitions.lib`. (The Soar-Rust repository's own Windows
 //! builds use the GNU toolchain, which exports it.)
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

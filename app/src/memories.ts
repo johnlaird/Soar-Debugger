@@ -64,7 +64,7 @@ export interface RlReply {
 export interface ChunksReply {
   learned: string[];
   explained: string[];
-  /** The kernel can explain chunks (Soar-Rust and Soar-Rust-Lite cannot). */
+  /** The kernel can explain chunks (Soar-Rust 0.0.3 cannot). */
   explain?: boolean;
   explainAll: boolean;
 }

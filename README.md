@@ -25,12 +25,12 @@ To publish a new release, run the **Release** workflow from the Actions tab with
 
 The [user manual](docs/manual/user-manual.md) explains the debugger in full.
 
-The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** or **Start Soar-Rust-Lite** (both linked into the debugger, and both can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
+The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** (linked into the debugger, and can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
 
 Then:
 
 - **Run controls**: step a phase, step a decision, run N decisions, run, stop; a watch-level menu; the decision counter and a running light.
-- **Stepping back** (embedded Soar-Rust and Soar-Rust-Lite only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
+- **Stepping back** (embedded Soar-Rust only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
 - **Agents**: one tab per agent in the kernel; `+` creates another. Each agent has its own trace and prompt.
 - **Source…** in the toolbar picks a `.soar` file in the system dialog and sources it.
 - **Command buttons** below the prompt run Soar commands, like the Java debugger's; **Edit buttons** adds, edits and removes them, and they are kept between sessions.
@@ -47,7 +47,7 @@ You need Rust (stable, 1.85 or later), Node.js 22 and, on Linux, the WebView lib
 sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 ```
 
-The core links Soar-Rust and Soar-Rust-Lite from their public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml`: Soar-Rust-Lite is that repository's default build, Soar-Rust its build with the `soar-rust` feature. The debugger's own `soar-rust` and `soar-lite` features (both on by default) choose which are linked in.
+The core links Soar-Rust from its public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml` and built with that repository's `soar-rust` feature. The debugger's own `soar-rust` feature (on by default) links it in.
 
 Then:
 
@@ -85,7 +85,7 @@ Without `SOAR_BIN` that test is skipped. CI builds Soar 9.6.5 and runs it.
 ## Decisions so far (10 December 2026)
 
 - Rust core with a TypeScript user interface, packaged with Tauri 2.
-- The core connects to Soar 9.6 kernels and to Soar-Lite through SML; Soar-Lite can also be linked in directly.
+- The core connects to Soar 9.6 kernels and to Soar-Rust through SML; Soar-Rust can also be linked in directly.
 - The core's client protocol follows the Debug Adapter Protocol, so Visual Soar and, later, IDEs such as VS Code can attach to it. The standalone debugger remains the main tool.
 - The task panel's conventions file lives in the Soar library. (The task panel was taken out on 12 December 2026 and is on the to-do list for later.)
 

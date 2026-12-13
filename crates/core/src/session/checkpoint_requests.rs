@@ -26,8 +26,8 @@ use crate::protocol::Request;
 use crate::trace::{TraceItem, TraceKind};
 
 /// Why an attached agent has no checkpoints.
-const NOT_STARTED: &str = "Checkpoints need a kernel the debugger started (Start CSoar, Soar-Rust or \
-     Soar-Rust-Lite): an attached kernel may have had input the debugger never saw.";
+const NOT_STARTED: &str = "Checkpoints need a kernel the debugger started (Start CSoar or Soar-Rust): \
+     an attached kernel may have had input the debugger never saw.";
 
 /// How many runs without progress mean the agent cannot go on.
 const MAX_STALLS: u32 = 3;
@@ -175,6 +175,12 @@ impl Session {
         args.remove("source");
         if cp.kernel == "csoar" {
             args.remove("kernel");
+        } else if cp.kernel != "soar-rust" {
+            return Err(format!(
+                "this checkpoint was saved from {}, which the debugger no longer runs; \
+                 start CSoar or Soar-Rust and run the agent again",
+                cp.kernel_name
+            ));
         } else {
             args.insert("kernel".into(), json!(cp.kernel));
             args.insert("agent".into(), json!(cp.agent));

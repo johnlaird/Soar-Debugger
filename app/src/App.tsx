@@ -25,7 +25,7 @@ import type { DecisionRecord, Hit } from "./history";
 
 interface Connected {
   kernel: string;
-  /** The kernel can restore earlier decisions (embedded Soar-Rust or Soar-Rust-Lite, stage 6). */
+  /** The kernel can restore earlier decisions (embedded Soar-Rust, stage 6). */
   stepBack?: boolean;
   /** Agents can be saved to checkpoint files (the debugger started the kernel). */
   checkpoints?: boolean;

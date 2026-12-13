@@ -3,7 +3,7 @@
 //!
 //! Everything here is read through ordinary commands (`print -i`, `print
 //! --stack`, `preferences --names`), so it works with any kernel adapter.
-//! The parsers take the commands' text output, which Soar 9.6 and Soar-Lite
+//! The parsers take the commands' text output, which Soar 9.6 and Soar-Rust
 //! print in the same form.
 
 use std::collections::{BTreeMap, HashSet};

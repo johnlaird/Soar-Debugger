@@ -2751,14 +2751,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "soar-core"
-version = "0.1.0"
-source = "git+https://github.com/johnlaird/Soar-Lite-Rust?rev=7276c1ba8702bb9e48d2d412fa6b3a3e42a52f95#7276c1ba8702bb9e48d2d412fa6b3a3e42a52f95"
-dependencies = [
- "smallvec",
-]
-
-[[package]]
 name = "soar-debugger-app"
 version = "0.1.0"
 dependencies = [
@@ -2776,8 +2768,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
- "soar-core 0.1.0 (git+https://github.com/johnlaird/Soar-Lite-Rust?rev=7276c1b)",
- "soar-core 0.1.0 (git+https://github.com/johnlaird/Soar-Lite-Rust?rev=7276c1ba8702bb9e48d2d412fa6b3a3e42a52f95)",
+ "soar-core",
  "socket2",
  "thiserror 2.0.21",
 ]

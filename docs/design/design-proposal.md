@@ -15,7 +15,7 @@ What the design adds over the current Java debugger:
 - **A decision timeline with history.** The debugger records each decision's changes, so a past decision's state can be inspected after the agent has moved on; conditional breakpoints stop on operators, WME patterns, impasses or rule firings.
 - **Views for the library conventions.** A task panel shows desireds and their achievement, and failed or rejected operators. *Deferred (12 December 2026): the task panel and its conventions file were taken out of the debugger and moved to the to-do list, to come back once the Soar library's conventions file exists.*
 
-The debugger connects to any kernel through SML, so it works with Soar 9.6 and with Soar-Lite once Soar-Lite speaks SML. Soar-Lite can also be linked in directly, which allows true stepping back.
+The debugger connects to any kernel through SML, so it works with Soar 9.6 and with Soar-Rust once Soar-Rust speaks SML. Soar-Rust can also be linked in directly, which allows true stepping back.
 
 ## The current Java debugger
 
@@ -122,7 +122,7 @@ The rule view answers the most common debugging question, "why didn't this rule 
 
 ## Decision timeline, breakpoints and history
 
-The debugger records every decision's working-memory changes, selected operators and firings, so any earlier decision can be inspected after the run has moved on; with Soar-Lite linked in, the agent itself can also be stepped back.
+The debugger records every decision's working-memory changes, selected operators and firings, so any earlier decision can be inspected after the run has moved on; with Soar-Rust linked in, the agent itself can also be stepped back.
 
 **Timeline**
 
@@ -146,7 +146,7 @@ The debugger records every decision's working-memory changes, selected operators
 **Stepping back**
 
 - **With an SML kernel (Soar 9.6):** looking back only. Past state is rebuilt for viewing; to continue from it, the debugger can reset with `init-soar` and re-run to that decision, which is exact only when the environment is deterministic.
-- **With Soar-Lite linked in:** the core takes snapshots every N decisions and replays from the nearest one, so step back and continue from any earlier decision.
+- **With Soar-Rust linked in:** the core takes snapshots every N decisions and replays from the nearest one, so step back and continue from any earlier decision.
 
 ![Timeline and breakpoints mockup](mockups/timeline.png)
 
@@ -154,7 +154,7 @@ The debugger records every decision's working-memory changes, selected operators
 
 ## Long-term memories, learning and statistics
 
-These views appear only when the connected kernel has the module, so a Soar-Lite session (no episodic memory, RL or chunking) shows semantic memory and statistics only.
+These views appear only when the connected kernel has the module, so a kernel built without episodic memory, RL or chunking shows only the views it has.
 
 | View | Shows | Built on |
 | --- | --- | --- |
@@ -172,51 +172,51 @@ Recommendation: a Rust core with a TypeScript user interface, packaged as a desk
 
 Reasons:
 
-- **Soar-Lite is in Rust.** The core can link Soar-Lite as a library, which is what makes true stepping back possible, and the two projects share types and tests.
+- **Soar-Rust is in Rust.** The core can link Soar-Rust as a library, which is what makes true stepping back possible, and the two projects share types and tests.
 - **Large traces.** A Rust core can index millions of trace records and WME changes on disk and serve only what is on screen.
 - **One code base for all three platforms.** Tauri builds small native installers for Windows, macOS and Linux with no Java runtime; the same interface can be served to a browser for debugging an agent on a remote machine.
-- **Claude can build and maintain it.** Rust and TypeScript are both languages Claude writes well, which suits the staged-session approach used for Soar-Lite.
+- **Claude can build and maintain it.** Rust and TypeScript are both languages Claude writes well, which suits the staged-session approach used for Soar-Rust.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Rust core + TypeScript UI (Tauri 2)** | Fast core, links Soar-Lite, modern views, small installers, browser mode | Two languages; SML protocol must be written in Rust |
-| Java + JavaFX | Continuity with the current debugger and the Java SML bindings | No link to Soar-Lite; weaker libraries for graphs and editors; needs a Java runtime |
+| **Rust core + TypeScript UI (Tauri 2)** | Fast core, links Soar-Rust, modern views, small installers, browser mode | Two languages; SML protocol must be written in Rust |
+| Java + JavaFX | Continuity with the current debugger and the Java SML bindings | No link to Soar-Rust; weaker libraries for graphs and editors; needs a Java runtime |
 | Python + Qt | Quick to write; Python SML bindings exist | Slow for large traces and history; packaging is awkward |
-| TypeScript + Electron | Same UI as the recommendation | Large installers; Node core is slower for traces; no direct Soar-Lite link |
-| C++ + Qt | Links the Soar 9.6 kernel directly | Slowest to build and change; no direct Soar-Lite link |
+| TypeScript + Electron | Same UI as the recommendation | Large installers; Node core is slower for traces; no direct Soar-Rust link |
+| C++ + Qt | Links the Soar 9.6 kernel directly | Slowest to build and change; no direct Soar-Rust link |
 
-The core speaks SML over its socket protocol, so it attaches to Soar 9.6 kernels and to Soar-Lite's SML server like the Java debugger does. Two choices were made to keep the core independent of any one kernel:
+The core speaks SML over its socket protocol, so it attaches to Soar 9.6 kernels and to Soar-Rust's SML server like the Java debugger does. Two choices were made to keep the core independent of any one kernel:
 
-- A **kernel adapter** layer with two implementations: SML (any running kernel, local or remote) and embedded Soar-Lite (in the same process, with snapshots).
+- A **kernel adapter** layer with two implementations: SML (any running kernel, local or remote) and embedded Soar-Rust (in the same process, with snapshots).
 - An **event store** that records the XML trace, WME changes, firings and decisions as typed records, which every view reads; views never parse trace text.
 - A **client protocol** between the core and its user interface that follows the Debug Adapter Protocol for run control, breakpoints, the goal stack and working memory, with added requests for the trace, timeline and task panel. The standalone debugger is the first client; Visual Soar and, later, IDEs such as VS Code can be others.
 
 ![Debugger architecture: 3 layers, 2 kernel adapters](mockups/architecture.png)
 
-Views never talk to a kernel directly: switching from Soar 9.6 to Soar-Lite changes only the adapter.
+Views never talk to a kernel directly: switching from Soar 9.6 to Soar-Rust changes only the adapter.
 
 ## Staged development plan
 
 The debugger can be built in seven stages, each usable on its own, so it can replace the Java debugger for daily work after stage 2.
 
-1. **Console.** SML connection to Soar 9.6 and Soar-Lite, the core's client protocol, the interaction window, the structured trace with folding, filters and search, run controls, several agents.
+1. **Console.** SML connection to Soar 9.6 and Soar-Rust, the core's client protocol, the interaction window, the structured trace with folding, filters and search, run controls, several agents.
 2. **State.** Working-memory inspector with change marks, goal stack, operator preferences, task panel, linked selection.
 3. **Rules.** Rule browser with source files, rule view with match counts and the failing condition, instantiations, firing history, why-not for a WME, in-place rule edits, opening Visual Soar at a rule's file and line.
 4. **Time.** Event store on disk, decision timeline, looking back at earlier decisions, conditional breakpoints.
 5. **Memories and learning.** Semantic and episodic memory browsers, RL values, chunk explanations, statistics and run summaries.
-6. **Soar-Lite embedded.** In-process Soar-Lite with snapshots, true stepping back and continuing.
+6. **Soar-Rust embedded.** In-process Soar-Rust with snapshots, true stepping back and continuing.
 7. **Other IDEs (later).** A VS Code extension, and other DAP clients, attached to the same core.
 
 Decisions (10 December 2026):
 
-- **Kernel:** the SML adapter is built against Soar 9.6 while Soar-Lite's SML server is written, and the debugger is tested on both.
+- **Kernel:** the SML adapter is built against Soar 9.6 while Soar-Rust's SML server is written, and the debugger is tested on both.
 - **Task panel configuration:** the conventions file lives in the Soar library and is versioned with the conventions it describes.
 - **Task panel deferred (12 December 2026):** the task panel and conventions-file support were taken out of the debugger until the library's conventions file exists; the work is on the to-do list.
 - **Standalone debugger:** the debugger remains a standalone application and the main tool for running and inspecting agents.
 - **Rule editing:** single rules are edited in place; larger edits open Visual Soar at the rule's file and line.
 - **Other IDEs:** not built now, but kept possible: the core's protocol follows the Debug Adapter Protocol, so VS Code and other IDEs can later attach to the same core.
 - **Repository:** johnlaird/Soar-Debugger on GitHub, private until it is ready to share.
-- **Tracking:** debugger work has its own claude.ai project with its own to-do Sheet, separate from the Soar and Soar-Lite projects.
+- **Tracking:** debugger work has its own claude.ai project with its own to-do Sheet, separate from the Soar and Soar-Rust projects.
 
 ---
 

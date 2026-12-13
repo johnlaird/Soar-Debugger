@@ -5,8 +5,8 @@
 //! Like the state views, everything is read through ordinary commands
 //! (`print --filename --name`, `matches --wmes`, `firing-counts`, `print`),
 //! so it works with any kernel adapter. The parsers take the text that
-//! Soar 9.6 prints. Soar-Rust and Soar-Rust-Lite have no `print --filename`;
-//! for them a rule's file is found by reading the files the debugger
+//! Soar 9.6 prints. Soar-Rust has no `print --filename`; for
+//! it a rule's file is found by reading the files the debugger
 //! sourced ([`rules_in_sources`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -75,7 +75,7 @@ pub fn parse_rule_names(text: &str) -> Vec<String> {
 }
 
 /// Whether a kernel's error says its `print` has no `--filename` option
-/// (Soar-Rust and Soar-Rust-Lite: "print option 'filename' is not yet
+/// (Soar-Rust: "print option 'filename' is not yet
 /// implemented").
 pub fn lacks_filename_option(error: &str) -> bool {
     error.contains("filename") && error.contains("not yet implemented")
@@ -1001,7 +1001,7 @@ mod tests {
             ["wj*propose*fill", "rl*left"]
         );
         assert!(lacks_filename_option(
-            "Warning: print option 'filename' is not yet implemented in Soar-Lite."
+            "Warning: print option 'filename' is not yet implemented in Soar-Rust."
         ));
     }
 
