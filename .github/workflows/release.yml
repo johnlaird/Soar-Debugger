@@ -1,7 +1,8 @@
 name: Release
 
 # Publishes a GitHub Release from the installers a CI run already built,
-# with the user manual attached as Markdown and PDF.
+# with the user manual attached as Markdown and PDF, and the source of the
+# Soar-Lite-Rust revision the debugger links in.
 # Run it from the Actions tab (Run workflow), giving the tag (such as v0.1.0)
 # and, optionally, the CI run whose installers to publish. Without a run, it
 # uses the latest successful CI run on main. The tag is made at that run's
@@ -71,6 +72,17 @@ jobs:
           for ext in exe dmg deb rpm AppImage; do
             ls dist/*."$ext" >/dev/null 2>&1 || { echo "no .$ext installer in run ${{ steps.run.outputs.id }}" >&2; exit 1; }
           done
+
+      # GitHub attaches the debugger's own source to the release; this adds the
+      # source of the Soar-Lite-Rust revision(s) linked into it (Soar-Rust).
+      - name: Add the embedded Soar source
+        run: |
+          git show "${{ steps.run.outputs.sha }}:Cargo.lock" > /tmp/Cargo.lock 2>/dev/null || { git fetch -q origin "${{ steps.run.outputs.sha }}" && git show FETCH_HEAD:Cargo.lock > /tmp/Cargo.lock; }
+          for sha in $(grep -o 'git+https://github.com/johnlaird/Soar-Lite-Rust[^"]*#[0-9a-f]*' /tmp/Cargo.lock | sed 's/.*#//' | sort -u); do
+            curl -fsSL -o "dist/Soar-Lite-Rust-${sha:0:7}-source.tar.gz" \
+              "https://github.com/johnlaird/Soar-Lite-Rust/archive/$sha.tar.gz"
+          done
+          ls -l dist/Soar-Lite-Rust-*-source.tar.gz
 
       - name: Publish the release
         run: |
