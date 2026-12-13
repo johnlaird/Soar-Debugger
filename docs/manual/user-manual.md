@@ -17,6 +17,7 @@ This manual explains how to use the Soar debugger: how it connects to Soar and w
 11. [Memories and learning](#11-memories-and-learning)
 12. [Where the debugger keeps things](#12-where-the-debugger-keeps-things)
 13. [Checkpoints: saving an agent to resume later](#13-checkpoints-saving-an-agent-to-resume-later)
+14. [The datamap: checking working memory and coverage](#14-the-datamap-checking-working-memory-and-coverage)
 
 ## 1. How the debugger works
 
@@ -60,7 +61,7 @@ The debugger remembers your choice. When you disconnect or close the debugger, t
 
 The toolbar runs across the top. It has:
 
-- the **layout switch**: **Run** (trace, state and timeline), **Rules** and **Memories**;
+- the **layout switch**: **Run** (trace, state and timeline), **Rules**, **Memories** and **Datamap** (section 14);
 - one **tab per agent**, and **+** to create an agent;
 - the **run controls** (section 4);
 - **Source…**, to load a file (section 5);
@@ -79,7 +80,7 @@ In the Run layout, the left column holds the goal stack; the centre holds the tr
 
 Changes apply at once and are saved in the configuration file, `~/.soar-debugger/settings.json` (on Windows, `C:\Users\<you>\.soar-debugger\settings.json`), under `appearance`. **Reset to defaults** goes back to Slate, the system fonts and size 13.
 
-Everything is linked by one selection: clicking an identifier in the trace, the goal stack or the inspector selects it everywhere. Clicking a rule's name anywhere (the trace, the inspector, the preferences, the rule matches, the memories and statistics) opens that rule in the Rules layout.
+Everything is linked by one selection: clicking an identifier in the trace, the goal stack or the inspector selects it everywhere. Clicking a rule's name anywhere (the trace, the inspector, the preferences, the rule matches, the memories and statistics, the datamap issues) opens that rule in the Rules layout.
 
 ## 4. Running and stepping
 
@@ -195,6 +196,7 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 | Decision history | A file on disk for the session |
 | Run summaries | `~/.soar-debugger/runs` (your home folder) |
 | Checkpoints | Files you choose with **Checkpoint…** |
+| Datamap | Read from the Visual Soar project; the debugger never changes it |
 
 ## 13. Checkpoints: saving an agent to resume later
 
@@ -209,3 +211,34 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 - Semantic or episodic memory kept in a database file is read as it is when you resume, so it can differ. The debugger warns when the agent set such a file.
 - One agent per checkpoint. The timeline starts at the restored decision; with Soar-Rust or Soar-Rust-Lite you can still step back before it, because the replay keeps snapshots.
 - The file is JSON (`format: soar-debugger-checkpoint`), so you can read what it will replay.
+
+## 14. The datamap: checking working memory and coverage
+
+A Visual Soar project has a **datamap**: what working memory should look like, state by state. The **Datamap** layout compares it with what the agent actually puts in working memory as it runs.
+
+**Loading a project.** When you source a file that is part of a Visual Soar project, the debugger loads that project's datamap by itself. It looks for a `.vsa.json` (or an older `.vsa` with its `.dm` file) in the file's folder or in a folder above it. You can also load one with **Choose a project…** in the Datamap layout, load another one with **Load another…**, or turn checking off with **Stop checking**. The left column shows the project and how many of its rules the debugger read. The debugger only reads the project and never changes it.
+
+**Issues.** Every WME is checked as soon as the agent makes it. It is listed when:
+
+- its attribute is **not in the datamap** where it appears, such as `^colour` on a state whose datamap has no `^colour`; or
+- its value is the **wrong value**: the wrong type, outside an integer or float range, or not one of an enumeration's values. The issue says what the datamap expects, such as "an integer from 0 to 9".
+
+Each issue shows where it happened (for example `top state ^io.input-link ^sensor`, or `process-column substate ^digit1`), the values seen, and **who made the WME**: the rule that created it, or **the environment** for WMEs that arrived on the input link without a rule. Click the rule to open it in the Rules layout, the example WME to select its identifier in the Run layout, or a decision number to look back at that decision. Repeats of the same problem are counted on one line, with the first and last decision.
+
+Things to know:
+
+- A substate is checked against the datamap of the operator that led to it (a high-level operator in Visual Soar), or against an impasse node such as `Impasse__Operator_Tie`. A substate with no datamap of its own is named at the top of the list and is not checked.
+- WMEs the architecture makes, such as the state's own links and memory results, are never flagged.
+- Checking needs the kernel to report WME changes and preferences. While a datamap is loaded the debugger turns these on in the kernel; your own trace settings still decide what the trace shows. This makes runs somewhat slower. Nothing is checked during **Fast Execution**.
+- **Clear** forgets the issues and the coverage counts so far. `init-soar` keeps them, so you can collect several runs together.
+- It works with CSoar, Soar-Rust and Soar-Rust-Lite.
+
+**Coverage.** The Coverage tab works like code coverage for the datamap. It counts every attribute in the datamap (leaving out the memory links `^epmem`, `^smem` and `^reward-link`, and `^superstate` and `^top-state`) and lists:
+
+- **Tested by rules but never created:** rule conditions wait for these, but nothing made them. A rule may be unable to fire, or the test environment may never produce that input.
+- **Created but never tested:** the agent makes these, but no rule reads them.
+- **Never created and never tested:** parts of the datamap nothing has used yet.
+- **Enumerated values never seen:** values the datamap allows that no WME has had. Values that rules test are underlined.
+
+"Created" counts what working memory held since the datamap was loaded or last reset. **Reset** starts the count again, as for a new test run. "Tested" comes from reading the conditions of the project's rules. Operators are named by their `^name`, as in `^operator(add-ten).name`. Comments from the datamap are shown beside the paths.
+
