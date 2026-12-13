@@ -40,8 +40,8 @@
 //! traces decisions, firings and WME changes whatever the user's watch
 //! level; the visible trace keeps only what that level shows.
 //!
-//! Stepping back (stage 6): `launch` with `kernel: "soar-rust"` or
-//! `"soar-rust-lite"` runs that kernel in the debugger's process, which can restore earlier
+//! Stepping back (stage 6): `launch` with `kernel: "soar-rust"` runs
+//! Soar-Rust in the debugger's process, which can restore earlier
 //! decisions; `stepBack`, `reverseContinue`, `soar/restoreTo` and
 //! `soar/snapshots`; see [`step_back`].
 //!
@@ -279,8 +279,7 @@ struct State {
     /// so nothing is recorded and breakpoints do not apply; a run goes about
     /// as fast as the kernel alone.
     fast: bool,
-    /// The kind of kernel the debugger started (`csoar`, `soar-rust` or
-    /// `soar-rust-lite`), whose agents can be checkpointed; `None` when
+    /// The kind of kernel the debugger started (`csoar` or `soar-rust`), whose agents can be checkpointed; `None` when
     /// attached.
     started: Option<&'static str>,
     /// Set while a checkpoint is replayed: the kernel's trace and run
@@ -509,7 +508,7 @@ impl Session {
             "launch"
                 if matches!(
                     args.get("kernel").and_then(Value::as_str),
-                    Some("soar-rust" | "soar-rust-lite" | "soar-lite")
+                    Some("soar-rust")
                 ) =>
             {
                 self.launch_embedded(req)
@@ -1756,7 +1755,7 @@ mod tests {
         }
 
         /// A session with no kernel yet.
-        #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+        #[cfg(feature = "soar-rust")]
         fn empty() -> Self {
             let events = Arc::new(Mutex::new(Vec::new()));
             let sink_events = events.clone();
@@ -2112,15 +2111,11 @@ mod tests {
     /// that do not fit it are flagged with the rule that made them, and
     /// coverage lists what was never created. Nothing is checked in Fast
     /// Execution.
-    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    #[cfg(feature = "soar-rust")]
     #[test]
     fn datamap_checks_working_memory_on_embedded_kernels() {
-        let mut kernels = Vec::new();
-        #[cfg(feature = "soar-lite")]
-        kernels.push("soar-rust-lite");
-        #[cfg(feature = "soar-rust")]
-        kernels.push("soar-rust");
-        for kernel in kernels {
+        {
+            let kernel = "soar-rust";
             let rules = concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/agents/datamap/counter/rules.soar"
@@ -2166,18 +2161,14 @@ mod tests {
         }
     }
 
-    /// Soar-Rust and Soar-Rust-Lite have no `print --filename`: the rule
+    /// Soar-Rust has no `print --filename`: the rule
     /// browser still lists and shows rules, with files read from the
     /// sourced files, and no warning.
-    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    #[cfg(feature = "soar-rust")]
     #[test]
     fn embedded_kernels_show_rules_without_print_filename() {
-        let mut kernels = Vec::new();
-        #[cfg(feature = "soar-lite")]
-        kernels.push("soar-rust-lite");
-        #[cfg(feature = "soar-rust")]
-        kernels.push("soar-rust");
-        for kernel in kernels {
+        {
+            let kernel = "soar-rust";
             let dir = std::env::temp_dir().join(format!("{kernel}-rules-{}", std::process::id()));
             std::fs::create_dir_all(dir.join("sub")).unwrap();
             let top = dir.join("top.soar");
@@ -2231,22 +2222,39 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "soar-lite")]
-    #[test]
-    fn embedded_soar_rust_lite_steps_back_and_continues() {
-        embedded_steps_back_and_continues("soar-rust-lite", "Soar-Rust-Lite 0.");
-    }
-
     #[cfg(feature = "soar-rust")]
     #[test]
     fn embedded_soar_rust_steps_back_and_continues() {
         embedded_steps_back_and_continues("soar-rust", "Soar-Rust 0.");
     }
 
-    #[cfg(feature = "soar-lite")]
+    /// A checkpoint saved from Soar-Rust-Lite, which the debugger no longer
+    /// runs, is refused with a message that says so.
     #[test]
-    fn embedded_soar_rust_lite_checkpoints() {
-        embedded_checkpoints("soar-rust-lite");
+    fn old_soar_rust_lite_checkpoint_is_refused() {
+        let file = std::env::temp_dir().join(format!("lite-cp-{}.json", std::process::id()));
+        std::fs::write(
+            &file,
+            json!({
+                "format": crate::checkpoint::FORMAT,
+                "version": crate::checkpoint::FORMAT_VERSION,
+                "kernel": "soar-rust-lite",
+                "kernelName": "Soar-Rust-Lite 0.0.3 (embedded)",
+                "agent": "soar",
+                "decision": 3,
+                "saved": 0,
+                "steps": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut h = Harness::new();
+        let out = h.request("launch", json!({"checkpoint": file.to_str().unwrap()}));
+        let r = response(&out[0]);
+        assert!(!r.success);
+        let message = r.message.clone().unwrap_or_default();
+        assert!(message.contains("no longer runs"), "{message}");
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[cfg(feature = "soar-rust")]
@@ -2258,7 +2266,7 @@ mod tests {
     /// A checkpoint saved mid-run and restored in a new session puts the
     /// agent back exactly: the same working memory, and the same random
     /// choices from there on.
-    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    #[cfg(feature = "soar-rust")]
     fn embedded_checkpoints(kernel: &str) {
         let dir = std::env::temp_dir().join(format!("{kernel}-checkpoint-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2386,7 +2394,7 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
         );
     }
 
-    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    #[cfg(feature = "soar-rust")]
     fn embedded_steps_back_and_continues(kernel: &str, name: &str) {
         let dir = std::env::temp_dir().join(format!("{kernel}-session-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2414,13 +2422,10 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
         );
         let caps = h.wait_event("capabilities");
         assert_eq!(caps["capabilities"]["supportsStepBack"], true);
-        // Soar-Rust has the learning mechanisms and episodic memory;
-        // Soar-Rust-Lite does not, so the Memories layout hides their tabs.
+        // Soar-Rust has semantic and episodic memory, RL and chunking.
         let modules = h.ok("soar/modules", json!({}));
-        let full = kernel == "soar-rust";
-        assert_eq!(modules["smem"]["available"], true, "{modules}");
-        for m in ["epmem", "rl", "chunking"] {
-            assert_eq!(modules[m]["available"], full, "{m}: {modules}");
+        for m in ["smem", "epmem", "rl", "chunking"] {
+            assert_eq!(modules[m]["available"], true, "{m}: {modules}");
         }
         let init = h.ok("initialize", json!({"adapterID": "soar"}));
         assert_eq!(init["supportsStepBack"], true);

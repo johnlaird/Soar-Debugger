@@ -2,7 +2,7 @@
 //!
 //! This is the protocol the Java debugger uses, so it works with any Soar
 //! 9.6 kernel that listens for connections (the default port is 12121) and
-//! with Soar-Lite once Soar-Lite's SML server is ready.
+//! with Soar-Rust once its SML server is ready.
 //!
 //! The wire format: each message is a 4-byte big-endian length followed by
 //! that many bytes of XML (see [`xml`]). The client sends calls and the

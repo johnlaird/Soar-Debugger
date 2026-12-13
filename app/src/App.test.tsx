@@ -646,7 +646,7 @@ describe("App", () => {
     const buttons = (await screen.findAllByRole("button"))
       .map((b) => b.textContent)
       .filter((t) => t?.startsWith("Start") || t === "Attach" || t === "Browse…");
-    expect(buttons).toEqual(["Start CSoar", "Start Soar-Rust", "Start Soar-Rust-Lite", "Browse…", "Browse…", "Attach"]);
+    expect(buttons).toEqual(["Start CSoar", "Start Soar-Rust", "Browse…", "Browse…", "Attach"]);
     expect(screen.queryByText(/demo kernel/)).toBeNull();
   });
 
@@ -677,14 +677,6 @@ describe("App", () => {
       checkpoint: "/cps/soar1.json",
       soarPath: "soar",
     });
-  });
-
-  it("starts embedded Soar-Rust-Lite", async () => {
-    const core = fakeCore();
-    render(<App transport={core} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Start Soar-Rust-Lite" }));
-    await screen.findByText(/embedded/);
-    expect(core.requests.find((r) => r.command === "launch")!.arguments).toMatchObject({ kernel: "soar-rust-lite" });
   });
 
   it("steps back with embedded Soar-Rust, and goes back to a decision from the timeline", async () => {

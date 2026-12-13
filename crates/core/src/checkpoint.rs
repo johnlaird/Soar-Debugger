@@ -169,8 +169,7 @@ pub fn sourced_file(command: &str) -> Option<String> {
 pub struct Checkpoint {
     pub format: String,
     pub version: u32,
-    /// The kind of kernel to restore into: `csoar`, `soar-rust` or
-    /// `soar-rust-lite`.
+    /// The kind of kernel to restore into: `csoar` or `soar-rust`.
     pub kernel: String,
     /// The kernel's own name and version, for the reader.
     pub kernel_name: String,

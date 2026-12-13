@@ -3,7 +3,7 @@
 //!
 //! Each module's view appears only when the kernel has the module: a
 //! command the kernel does not know fails, and the module is then absent
-//! (Soar-Rust-Lite has semantic memory and statistics only).
+//! (Soar-Rust 0.0.3, for example, has no `explain`).
 
 use serde::{Deserialize, Serialize};
 
