@@ -9,6 +9,7 @@ import {
   msPerDecisionLine,
   retrievedEpisode,
   rlLines,
+  tokenCountLine,
   tokenLine,
   wmeLines,
   type RunSummary,
@@ -44,6 +45,11 @@ describe("memories", () => {
     expect(msPerDecisionLine(series)).toEqual([{ x: 4, y: 0.5 }, { x: 10, y: 0.5 }]);
     expect(firingsPerStopLine(series)).toEqual([{ x: 4, y: 2 }, { x: 10, y: 2 }]);
     expect(tokenLine(series)).toEqual([{ x: 0, y: 32 }, { x: 4, y: 64 }]);
+  });
+
+  it("plots rete tokens at each decision", () => {
+    expect(tokenCountLine([[1, 40], [2, 44]])).toEqual([{ x: 1, y: 40 }, { x: 2, y: 44 }]);
+    expect(tokenCountLine([])).toEqual([]);
   });
 
   it("finds firings and memory marks in the history", () => {

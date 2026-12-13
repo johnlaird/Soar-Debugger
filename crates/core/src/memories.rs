@@ -331,6 +331,28 @@ pub fn parse_token_bytes(text: &str) -> Option<u64> {
     })
 }
 
+/// Each decision's live rete tokens from `stats --cycle-csv`, as
+/// `(decision, tokens)`, where the kernel's per-cycle table has a `tokens`
+/// column (Soar-Rust; CSoar's has none). `None` when there is no such column,
+/// as when tracking is off (the kernel then prints nothing).
+pub fn parse_cycle_tokens(text: &str) -> Option<Vec<(u64, u64)>> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let header: Vec<&str> = lines.next()?.split(',').map(str::trim).collect();
+    let dc = header.iter().position(|h| *h == "dc")?;
+    let tokens = header.iter().position(|h| *h == "tokens")?;
+    Some(
+        lines
+            .filter_map(|l| {
+                let cells: Vec<&str> = l.split(',').map(str::trim).collect();
+                Some((
+                    cells.get(dc)?.parse().ok()?,
+                    cells.get(tokens)?.parse().ok()?,
+                ))
+            })
+            .collect(),
+    )
+}
+
 /// The outcome of a run from its result text.
 pub fn run_outcome(text: &str, is_error: bool) -> &'static str {
     let t = text.to_ascii_lowercase();
@@ -348,6 +370,22 @@ pub fn run_outcome(text: &str, is_error: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_tokens_per_decision_from_cycle_csv() {
+        let text = "dc,time,wm_changes,firing_count,tokens\n1,12,5,3,40\n2,9,2,1,44\n";
+        assert_eq!(parse_cycle_tokens(text), Some(vec![(1, 40), (2, 44)]));
+        assert_eq!(
+            parse_cycle_tokens("dc,time,wm_changes,firing_count,tokens\n"),
+            Some(vec![])
+        );
+        // CSoar's table has no tokens column; tracking off prints nothing.
+        assert_eq!(
+            parse_cycle_tokens("dc,time,wm_changes,firing_count\n1,2,3,4\n"),
+            None
+        );
+        assert_eq!(parse_cycle_tokens(""), None);
+    }
 
     #[test]
     fn reads_token_memory_from_stats_m() {

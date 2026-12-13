@@ -732,7 +732,9 @@ describe("App", () => {
     expect(core.requests.find((r) => r.command === "soar/saveRunSummary")?.arguments).toMatchObject({ label: "v1" });
     // Msec per decision and firings against token memory; no WM-size graph.
     expect(screen.getByRole("img", { name: "Msec per decision" }).querySelector("polyline")).not.toBeNull();
-    expect(screen.getByRole("img", { name: "Rule firings per decision and token memory" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Rule firings per decision and tokens" })).toBeTruthy();
+    // This kernel (like CSoar) has no token counts: its token memory is shown.
+    expect(screen.getByText("Token memory (KB)")).toBeTruthy();
     expect(screen.queryByText(/Working-memory size/)).toBeNull();
 
     fireEvent.click(within(tabs).getByRole("tab", { name: "Semantic memory" }));

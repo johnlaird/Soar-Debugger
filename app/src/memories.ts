@@ -116,6 +116,11 @@ export interface RunSummary {
   chunksLearned: number;
   /** Samples taken at each stop (the live answer only, not saved summaries). */
   series?: PerfSample[];
+  /**
+   * Each decision's live rete tokens, as [decision, count] pairs, where the
+   * kernel counts them (Soar-Rust); thinned to at most 2,000, keeping peaks.
+   */
+  tokens?: [number, number][];
 }
 
 /** What the kernel's statistics said at a stop. */
@@ -154,6 +159,11 @@ export function firingsPerStopLine(series: PerfSample[]): Point[] {
 /** Token memory (KB) at each stop. */
 export function tokenLine(series: PerfSample[]): Point[] {
   return series.filter((s) => s.tokenBytes !== undefined).map((s) => ({ x: s.decision, y: (s.tokenBytes ?? 0) / 1024 }));
+}
+
+/** Rete tokens at each decision. */
+export function tokenCountLine(tokens: [number, number][]): Point[] {
+  return tokens.map(([x, y]) => ({ x, y }));
 }
 
 export interface Point {

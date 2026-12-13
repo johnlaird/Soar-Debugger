@@ -10,7 +10,7 @@
 //! | `soar/chunks` `{threadId}` | chunks learned, those the explainer recorded, and whether it records all |
 //! | `soar/explain` `{threadId, name}` | a chunk's text and its explanation: the chunk with identities, formation, constraints, identity analysis and statistics |
 //! | `soar/setExplainAll` `{threadId, enabled}` | has the explainer record every chunk (`explain all on`) |
-//! | `soar/stats` `{threadId}` | `stats` numbers, firings per rule, and the last run's outcome |
+//! | `soar/stats` `{threadId}` | `stats` numbers, firings per rule, the last run's outcome, samples at stops (`series`) and, where the kernel counts them (Soar-Rust), each decision's live rete tokens (`tokens`, `[decision, count]` pairs, thinned to at most 2,000) |
 //! | `soar/saveRunSummary` `{threadId, label?, directory?}` | saves the run summary as JSON; returns it and its path |
 //! | `soar/runSummaries` `{directory?, agent?}` | saved summaries, oldest first, for comparing runs |
 
@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 
 use super::{Outcome, PerfSample, RlSample, Session, Shared};
 use crate::memories::{
-    self, Node, RunSummary, parse_explained, parse_nodes, parse_rl, parse_stats, parse_table,
-    parse_token_bytes, table_value,
+    self, Node, RunSummary, parse_cycle_tokens, parse_explained, parse_nodes, parse_rl,
+    parse_stats, parse_table, parse_token_bytes, table_value,
 };
 use crate::protocol::Request;
 use crate::rules::parse_firing_counts;
@@ -45,6 +45,10 @@ const EPMEM_STATS: &[(&str, &str)] = &[
 const MAX_LTIS: usize = 2_000;
 /// The most RL samples kept per agent.
 pub(super) const MAX_RL_SAMPLES: usize = 5_000;
+/// The most per-decision token counts kept per agent.
+const MAX_TOKEN_POINTS: usize = 1_000_000;
+/// The most token points `soar/stats` returns (thinned, keeping peaks).
+const TOKEN_PLOT_POINTS: usize = 2_000;
 /// Rules listed in a run summary.
 const TOP_RULES: usize = 25;
 /// The most summaries `soar/runSummaries` returns (the latest).
@@ -447,6 +451,9 @@ impl Session {
         let mut state = self.shared.state.lock().unwrap();
         let thread = state.thread(id).ok_or("no such thread")?;
         out["series"] = json!(thread.perf_series);
+        if thread.token_track == Some(true) || !thread.token_series.is_empty() {
+            out["tokens"] = json!(thin_peaks(&thread.token_series, TOKEN_PLOT_POINTS));
+        }
         Ok(out)
     }
 
@@ -538,7 +545,107 @@ impl Shared {
             let mut state = self.state.lock().unwrap();
             push_perf_sample(&mut state.thread_by_name(agent).perf_series, sample);
         }
+        self.sample_tokens(&*adapter, agents);
     }
+
+    /// Asks each agent's kernel, before its first run, whether its
+    /// per-cycle table (`stats --track`) counts rete tokens, and leaves
+    /// tracking on where it does (Soar-Rust). Elsewhere tracking is turned
+    /// back off: CSoar's table has no tokens and costs a database write per
+    /// decision.
+    pub(super) fn probe_tokens(&self) {
+        let Some(adapter) = self.state.lock().unwrap().adapter.clone() else {
+            return;
+        };
+        let Ok(agents) = adapter.agents() else {
+            return;
+        };
+        for agent in agents {
+            if self
+                .state
+                .lock()
+                .unwrap()
+                .thread_by_name(&agent)
+                .token_track
+                .is_some()
+            {
+                continue;
+            }
+            let ok = |cmd: &str| {
+                adapter
+                    .execute(&agent, cmd)
+                    .ok()
+                    .filter(|o| !o.is_error && !unsupported(&o.text))
+            };
+            let on = ok("stats --track").is_some()
+                && ok("stats --cycle-csv").is_some_and(|o| parse_cycle_tokens(&o.text).is_some());
+            if !on {
+                let _ = adapter.execute(&agent, "stats --stop-track");
+            }
+            self.state
+                .lock()
+                .unwrap()
+                .thread_by_name(&agent)
+                .token_track = Some(on);
+        }
+    }
+
+    /// Reads the decisions tracked since the last stop and empties the
+    /// kernel's table (stop and start tracking again), so each stop reads
+    /// only what is new and the kernel keeps no more than one run's rows.
+    /// If the user turned tracking off, sampling stops.
+    fn sample_tokens(&self, adapter: &dyn crate::adapter::KernelAdapter, agents: &[String]) {
+        for agent in agents {
+            if self.state.lock().unwrap().thread_by_name(agent).token_track != Some(true) {
+                continue;
+            }
+            let rows = adapter
+                .execute(agent, "stats --cycle-csv")
+                .ok()
+                .filter(|o| !o.is_error)
+                .and_then(|o| parse_cycle_tokens(&o.text));
+            if rows.is_some() {
+                let _ = adapter.execute(agent, "stats --stop-track");
+                let _ = adapter.execute(agent, "stats --track");
+            }
+            let mut state = self.state.lock().unwrap();
+            let thread = state.thread_by_name(agent);
+            match rows {
+                Some(rows) => push_token_rows(&mut thread.token_series, rows),
+                None => thread.token_track = Some(false),
+            }
+        }
+    }
+}
+
+/// Adds decisions' token counts. A decision at or before one already kept
+/// means the agent went back (or was reset): the later ones are dropped.
+fn push_token_rows(series: &mut Vec<(u64, u64)>, rows: Vec<(u64, u64)>) {
+    if let Some(&(first, _)) = rows.first() {
+        let keep = series.partition_point(|&(d, _)| d < first);
+        series.truncate(keep);
+    }
+    series.extend(rows);
+    if series.len() > MAX_TOKEN_POINTS {
+        series.drain(..series.len() - MAX_TOKEN_POINTS);
+    }
+}
+
+/// At most about `max` points: the series cut into equal runs, each shown
+/// by its highest count, so peaks survive.
+fn thin_peaks(series: &[(u64, u64)], max: usize) -> Vec<(u64, u64)> {
+    if series.len() <= max {
+        return series.to_vec();
+    }
+    let size = series.len().div_ceil(max);
+    series
+        .chunks(size)
+        .filter_map(|c| {
+            c.iter()
+                .copied()
+                .max_by_key(|&(d, n)| (n, std::cmp::Reverse(d)))
+        })
+        .collect()
 }
 
 /// Adds a sample, replacing the last one when the decision is the same.
@@ -683,6 +790,25 @@ mod tests {
         assert_eq!(series, [s(1, 2), s(5, 10)]);
         push_perf_sample(&mut series, s(2, 3));
         assert_eq!(series, [s(2, 3)]);
+    }
+
+    #[test]
+    fn token_rows_drop_what_a_step_back_replaces() {
+        let mut series = Vec::new();
+        push_token_rows(&mut series, vec![(1, 10), (2, 12), (3, 15)]);
+        push_token_rows(&mut series, vec![(4, 11)]);
+        assert_eq!(series, [(1, 10), (2, 12), (3, 15), (4, 11)]);
+        push_token_rows(&mut series, vec![(3, 9), (4, 9)]);
+        assert_eq!(series, [(1, 10), (2, 12), (3, 9), (4, 9)]);
+        push_token_rows(&mut series, vec![]);
+        assert_eq!(series.len(), 4);
+    }
+
+    #[test]
+    fn thinning_keeps_peaks() {
+        let series: Vec<(u64, u64)> = (1..=10).map(|d| (d, if d == 7 { 99 } else { d })).collect();
+        assert_eq!(thin_peaks(&series, 20), series);
+        assert_eq!(thin_peaks(&series, 2), [(5, 5), (7, 99)]);
     }
 
     fn wme(t: u64, id: &str, attr: &str, value: &str) -> Wme {

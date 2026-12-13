@@ -15,7 +15,7 @@ thiserror.workspace = true
 roxmltree = "0.21"
 # Soar-Rust, linked in for stepping back (stage 6): the build of
 # johnlaird/Soar-Lite-Rust with its `soar-rust` feature.
-soar-rust-core = { package = "soar-core", git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7276c1b", features = ["soar-rust"], optional = true }
+soar-rust-core = { package = "soar-core", git = "https://github.com/johnlaird/Soar-Lite-Rust", rev = "7792df5", features = ["soar-rust"], optional = true }
 
 [features]
 default = ["soar-rust"]
