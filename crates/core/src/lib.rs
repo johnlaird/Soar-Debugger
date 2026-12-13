@@ -24,12 +24,15 @@
 //! - [`breakpoints`]: conditional breakpoints, tested as the trace arrives.
 //! - [`memories`]: semantic and episodic memory, RL values, chunk
 //!   explanations, statistics and run summaries (stage 5).
+//! - [`datamap`]: Visual Soar datamaps, checked against working memory as
+//!   the agent runs, with coverage.
 //! - [`checkpoint`]: an agent saved to a file, to be restored in a later
 //!   run by replaying what the debugger did to it.
 
 pub mod adapter;
 pub mod breakpoints;
 pub mod checkpoint;
+pub mod datamap;
 #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
 pub mod embedded;
 pub mod history;

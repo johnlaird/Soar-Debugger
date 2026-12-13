@@ -1,0 +1,7 @@
+# A counter that goes past its datamap's range and makes an attribute the
+# datamap lacks (datamap_over_sml).
+sp {count*propose*init (state <s> ^superstate nil -^count) --> (<s> ^operator <o> +) (<o> ^name init)}
+sp {count*apply*init (state <s> ^operator.name init) --> (<s> ^count 1)}
+sp {count*propose (state <s> ^count <c> < 10) --> (<s> ^operator <o> +) (<o> ^name up)}
+sp {count*up (state <s> ^operator.name up ^count <c>) --> (<s> ^count (+ <c> 1) ^count <c> -)}
+sp {count*colour (state <s> ^count 2) --> (<s> ^colour red)}

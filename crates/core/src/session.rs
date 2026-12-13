@@ -56,6 +56,7 @@
 //! own, so `pause` and other requests are served while the kernel runs.
 
 mod checkpoint_requests;
+mod datamap_requests;
 mod history_requests;
 mod memory_requests;
 mod rule_requests;
@@ -78,6 +79,7 @@ use crate::adapter::{
 };
 use crate::breakpoints::{Breakpoints, Hit};
 use crate::checkpoint::Journal;
+use crate::datamap::{Checker, Datamap, Tested};
 use crate::history::{self, History, TraceSettings};
 use crate::launch::LaunchedKernel;
 use crate::protocol::{Event, Message, Request, Response};
@@ -194,6 +196,9 @@ struct AgentThread {
     /// Kernel time, firings and token memory sampled at stops, for the
     /// Statistics graphs.
     perf_series: Vec<PerfSample>,
+    /// Checks working memory against the Visual Soar datamap, once one is
+    /// loaded.
+    datamap: Option<Checker>,
 }
 
 /// What the kernel's statistics said at a stop.
@@ -281,6 +286,9 @@ struct State {
     /// Set while a checkpoint is replayed: the kernel's trace and run
     /// events are not shown.
     replaying: bool,
+    /// The Visual Soar datamap working memory is checked against, and what
+    /// the project's rules test.
+    datamap: Option<(Arc<Datamap>, Arc<Tested>)>,
 }
 
 impl State {
@@ -305,6 +313,7 @@ impl State {
             rl_series: Vec::new(),
             journal: None,
             perf_series: Vec::new(),
+            datamap: self.datamap.as_ref().map(|_| Checker::new()),
         });
         self.threads.last_mut().expect("just pushed")
     }
@@ -329,7 +338,7 @@ impl State {
 
     /// Whether the kernel must trace more than the user asked for.
     fn needs_kernel_trace(&self) -> bool {
-        self.recording() || self.breakpoints.any_enabled()
+        self.recording() || self.breakpoints.any_enabled() || self.datamap.is_some()
     }
 
     /// The settings to give the kernel for an agent whose user settings are
@@ -338,6 +347,12 @@ impl State {
     fn kernel_trace(&self, user: TraceSettings) -> TraceSettings {
         if self.fast {
             TraceSettings::default()
+        } else if self.datamap.is_some() {
+            // Checking needs preferences too, to tell which rule made a WME.
+            user.with(TraceSettings {
+                preferences: true,
+                ..TraceSettings::RECORDING
+            })
         } else if self.needs_kernel_trace() {
             user.with(TraceSettings::RECORDING)
         } else {
@@ -936,6 +951,7 @@ impl Session {
                 .or_else(|| self.step_back_request(req))
                 .or_else(|| self.memory_request(req))
                 .or_else(|| self.checkpoint_request(req))
+                .or_else(|| self.datamap_request(req))
                 .unwrap_or_else(|| Err(format!("unsupported request: {other}"))),
         }
     }
@@ -1036,9 +1052,16 @@ impl Session {
             && !out.is_error
             && let Some(file) = sourced_file(command)
         {
-            let mut state = self.shared.state.lock().unwrap();
-            state.sourced.retain(|f| *f != file);
-            state.sourced.push(file);
+            let first_project = {
+                let mut state = self.shared.state.lock().unwrap();
+                state.sourced.retain(|f| *f != file);
+                state.sourced.push(file.clone());
+                state.datamap.is_none()
+            };
+            if first_project {
+                // The datamap of the Visual Soar project the file is in.
+                self.auto_load_datamap(&file);
+            }
         }
         if touches_trace {
             let _ = self.shared.read_trace_settings(agent);
@@ -1055,8 +1078,11 @@ impl Session {
                 thread.rl_series.clear();
                 thread.perf_series.clear();
                 thread.last_run = None;
+                if let Some(check) = thread.datamap.as_mut() {
+                    check.needs_seed = true;
+                }
             }
-            if recording {
+            if recording || self.shared.state.lock().unwrap().datamap.is_some() {
                 let _ = self.shared.refresh_state(agent);
             }
         } else if !is_run && !history::is_read_only(command) {
@@ -1264,8 +1290,16 @@ impl Shared {
             return;
         };
         let mut new_hits = Vec::new();
+        let datamap = state
+            .datamap
+            .as_ref()
+            .filter(|_| !state.fast)
+            .map(|(d, _)| d.clone());
         for item in items {
             let observed = thread.history.observe(&item, thread.trace.len());
+            if let (Some(dm), Some(check)) = (&datamap, thread.datamap.as_mut()) {
+                check.observe(dm, &item, thread.history.current());
+            }
             if state.breakpoints.any_enabled() && !observed.is_empty() {
                 let hits = state.breakpoints.check(thread.history.current(), &observed);
                 for hit in &hits {
@@ -1415,6 +1449,7 @@ impl Shared {
         let decision = adapter.decision_count(agent)?;
         let mut state = self.state.lock().unwrap();
         let recording = state.recording();
+        let datamap = state.datamap.as_ref().map(|(d, _)| d.clone());
         let thread = state.thread_by_name(agent);
         for goal in &mut stack {
             if let Some((index, d)) = thread.trace.state_start(&goal.id) {
@@ -1430,6 +1465,11 @@ impl Shared {
         if recording {
             thread.history.keyframe(&snapshot);
             thread.wm_dirty = false;
+        }
+        if let (Some(dm), Some(check)) = (&datamap, thread.datamap.as_mut())
+            && (check.needs_seed || check.decision() > snapshot.decision)
+        {
+            check.seed(dm, &snapshot.wmes, &snapshot.stack, snapshot.decision);
         }
         if let Some(old) = thread.snapshot.replace(snapshot)
             && old.decision != decision
@@ -2066,6 +2106,64 @@ mod tests {
             json!({"name": "fake*apply*wait", "enable": true}),
         );
         assert_eq!(brk["breakpoint"], true);
+    }
+
+    /// Sourcing a file of a Visual Soar project loads its datamap; WMEs
+    /// that do not fit it are flagged with the rule that made them, and
+    /// coverage lists what was never created. Nothing is checked in Fast
+    /// Execution.
+    #[cfg(any(feature = "soar-lite", feature = "soar-rust"))]
+    #[test]
+    fn datamap_checks_working_memory_on_embedded_kernels() {
+        let mut kernels = Vec::new();
+        #[cfg(feature = "soar-lite")]
+        kernels.push("soar-rust-lite");
+        #[cfg(feature = "soar-rust")]
+        kernels.push("soar-rust");
+        for kernel in kernels {
+            let rules = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/agents/datamap/counter/rules.soar"
+            );
+            let mut h = Harness::empty();
+            h.ok("launch", json!({"kernel": kernel, "source": rules}));
+            let report = h.ok("soar/datamap", json!({}));
+            assert_eq!(report["loaded"], true, "{report}");
+            assert_eq!(report["rules"], 5, "{report}");
+            h.ok("soar/run", json!({"unit": "decision", "count": 8}));
+            h.wait_event("stopped");
+            let report = h.ok("soar/datamap", json!({"coverage": true}));
+            let issues = report["issues"].as_array().unwrap();
+            let colour = issues
+                .iter()
+                .find(|i| i["attr"] == "colour")
+                .unwrap_or_else(|| panic!("{report}"));
+            assert_eq!(colour["kind"], "attribute");
+            assert_eq!(colour["path"], "top state");
+            assert_eq!(colour["rules"], json!(["count*colour"]), "{colour}");
+            let count = issues
+                .iter()
+                .find(|i| i["attr"] == "count")
+                .expect("count flagged");
+            assert_eq!(count["kind"], "value");
+            assert_eq!(count["rules"], json!(["count*up"]), "{count}");
+            let never: Vec<&str> = report["coverage"]["neverCreated"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["path"].as_str().unwrap())
+                .collect();
+            assert_eq!(never, vec!["top state ^unused"], "{report}");
+
+            // Fast Execution: nothing more is checked.
+            h.ok("soar/clearDatamapFindings", json!({}));
+            h.ok("soar/setFast", json!({"fast": true}));
+            h.ok("soar/run", json!({"unit": "decision", "count": 4}));
+            h.wait_event("stopped");
+            let report = h.ok("soar/datamap", json!({}));
+            assert_eq!(report["fast"], true);
+            assert_eq!(report["issues"], json!([]), "{report}");
+        }
     }
 
     /// Soar-Rust and Soar-Rust-Lite have no `print --filename`: the rule
