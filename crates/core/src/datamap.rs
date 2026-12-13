@@ -1640,19 +1640,17 @@ mod tests {
         assert_eq!(d.root, 0);
         assert_eq!(d.substates.len(), 1);
         assert_eq!(d.substates[0].name, "move");
-        let files: Vec<(String, Option<usize>)> = d
-            .files
-            .iter()
-            .map(|f| (f.path.to_string_lossy().into_owned(), f.state))
-            .collect();
+        let files: Vec<(PathBuf, Option<usize>)> =
+            d.files.iter().map(|f| (f.path.clone(), f.state)).collect();
         let sub = d.substates[0].vertex;
+        let t = Path::new("/p").join("t");
         assert_eq!(
             files,
             vec![
-                ("/p/t/wait.soar".into(), Some(0)),
-                ("/p/t/move.soar".into(), Some(0)),
-                ("/p/t/move/step.soar".into(), Some(sub)),
-                ("/p/t/all/x.soar".into(), None),
+                (t.join("wait.soar"), Some(0)),
+                (t.join("move.soar"), Some(0)),
+                (t.join("move").join("step.soar"), Some(sub)),
+                (t.join("all").join("x.soar"), None),
             ]
         );
     }
