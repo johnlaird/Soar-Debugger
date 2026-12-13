@@ -2,6 +2,7 @@
 name = "soar-debugger-core"
 description = "Core of the Soar debugger: kernel adapters, event store and the DAP-based client protocol."
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true

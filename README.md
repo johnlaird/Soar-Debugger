@@ -89,4 +89,8 @@ Without `SOAR_BIN` that test is skipped. CI builds Soar 9.6.5 and runs it.
 - The core's client protocol follows the Debug Adapter Protocol, so Visual Soar and, later, IDEs such as VS Code can attach to it. The standalone debugger remains the main tool.
 - The task panel's conventions file lives in the Soar library. (The task panel was taken out on 12 December 2026 and is on the to-do list for later.)
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 Assisted by Claude.

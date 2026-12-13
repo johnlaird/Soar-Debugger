@@ -2,6 +2,7 @@
 name = "soar-debugger-server"
 description = "Headless Soar debugger core that speaks the client protocol over stdio or TCP."
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
