@@ -47,7 +47,7 @@ You need Rust (stable, 1.85 or later), Node.js 22 and, on Linux, the WebView lib
 sudo apt-get install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 ```
 
-The core links Soar-Rust from its public repository, johnlaird/Soar-Lite-Rust, pinned to a commit in `crates/core/Cargo.toml` and built with that repository's `soar-rust` feature. The debugger's own `soar-rust` feature (on by default) links it in.
+The core links Soar-Rust from its public repository, Center-for-Integrated-Cognition/Soar-Rust (formerly johnlaird/Soar-Lite-Rust), pinned to a commit in `crates/core/Cargo.toml` and built with that repository's `soar-rust` feature. The debugger's own `soar-rust` feature (on by default) links it in.
 
 Then:
 
