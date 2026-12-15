@@ -1,7 +1,7 @@
 //! Embedded kernel (stage 6): Soar-Rust linked into the debugger, with
 //! snapshots for true stepping back.
 //!
-//! Soar-Rust comes from johnlaird/Soar-Lite-Rust, built with its `soar-rust`
+//! Soar-Rust comes from Center-for-Integrated-Cognition/Soar-Rust, built with its `soar-rust`
 //! feature, and is linked as the crate `soar_rust_core`. The adapter code
 //! (`kernel.rs`) is compiled in [`rust`].
 //!
