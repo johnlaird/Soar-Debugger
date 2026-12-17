@@ -124,6 +124,9 @@ pub enum KernelEvent {
     AgentDestroyed(String),
     /// The connection closed or the kernel shut down.
     Disconnected(String),
+    /// Something the user should know that is not trace, such as a message
+    /// from the kernel that could not be read.
+    Warning(String),
 }
 
 /// Receives kernel events. Called on the adapter's own threads, so it must
@@ -224,6 +227,8 @@ struct FakeState {
     trace: TraceSettings,
     running: bool,
     connected: bool,
+    /// Every command executed, with its agent, for tests.
+    log: Vec<(String, String)>,
 }
 
 impl Default for FakeKernel {
@@ -249,11 +254,17 @@ impl FakeKernel {
                 trace: TraceSettings::LEVEL_1,
                 running: false,
                 connected: true,
+                log: Vec::new(),
             }),
             stop_requested: AtomicBool::new(false),
             listener: Mutex::new(None),
             forever_delay,
         }
+    }
+
+    /// The commands executed so far, with their agents.
+    pub fn commands(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().log.clone()
     }
 
     fn emit(&self, event: KernelEvent) {
@@ -497,6 +508,11 @@ impl KernelAdapter for FakeKernel {
 
     fn execute(&self, agent: &str, command: &str) -> Result<CommandOutput, AdapterError> {
         self.check(agent)?;
+        self.state
+            .lock()
+            .unwrap()
+            .log
+            .push((agent.to_owned(), command.to_owned()));
         let words: Vec<&str> = command.split_whitespace().collect();
         match words.as_slice() {
             [] => Ok(CommandOutput::error("empty command")),

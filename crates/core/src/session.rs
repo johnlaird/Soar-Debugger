@@ -186,6 +186,9 @@ struct AgentThread {
     /// Set when a command may have changed working memory since the last
     /// keyframe, so one is taken before the next run.
     wm_dirty: bool,
+    /// Working memory was not read at the last stop (the agent was not
+    /// shown, or another run had started), so the snapshot may be old.
+    snapshot_stale: bool,
     /// The result text of the last run, and whether it was an error.
     last_run: Option<(String, bool)>,
     /// RL values sampled at stops (stage 5).
@@ -257,6 +260,10 @@ struct State {
     /// Set once a client asks for state: working memory is then read at
     /// every stop, so changes can be marked.
     watch_state: bool,
+    /// The agent whose state a client last asked for: the one being shown.
+    /// At a stop only its working memory is read; the others' is read when
+    /// a client asks for it. None until a client asks: then every agent's.
+    shown: Option<i64>,
     /// Numbers for identifiers, for DAP `variablesReference`s.
     ids: IdNumbers,
     /// Source files of rules, remembered for rules since edited at the
@@ -314,6 +321,7 @@ impl State {
             history: History::new(&history_dir, name),
             user_trace: None,
             wm_dirty: false,
+            snapshot_stale: false,
             last_run: None,
             rl_series: Vec::new(),
             journal: None,
@@ -773,12 +781,21 @@ impl Session {
                     .get("refresh")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let have = {
+                let (have, stale, running) = {
                     let mut state = self.shared.state.lock().unwrap();
                     state.watch_state = true;
-                    state.thread(id).is_some_and(|t| t.snapshot.is_some())
+                    state.shown = Some(id);
+                    let running = state.running;
+                    let thread = state.thread(id);
+                    (
+                        thread.as_ref().is_some_and(|t| t.snapshot.is_some()),
+                        thread.as_ref().is_some_and(|t| t.snapshot_stale),
+                        running,
+                    )
                 };
-                if refresh || !have {
+                // An old snapshot is read again once the agent is stopped;
+                // while it runs, reading would wait for the run to end.
+                if refresh || !have || (stale && !running) {
                     self.shared
                         .refresh_state(&agent)
                         .map_err(|e| e.to_string())?;
@@ -1441,6 +1458,12 @@ impl Shared {
                 }
                 drop(adapter);
             }
+            KernelEvent::Warning(text) => {
+                shared.send_event(
+                    "output",
+                    json!({ "category": "stderr", "output": format!("{text}\n") }),
+                );
+            }
         }
     }
 
@@ -1482,6 +1505,7 @@ impl Shared {
             thread.history.keyframe(&snapshot);
             thread.wm_dirty = false;
         }
+        thread.snapshot_stale = false;
         if let (Some(dm), Some(check)) = (&datamap, thread.datamap.as_mut())
             && (check.needs_seed || check.decision() > snapshot.decision)
         {
@@ -1593,7 +1617,24 @@ impl Shared {
             state.watch_state || state.recording()
         };
         if read_state {
-            for (_, name, _) in &agents {
+            for (id, name, _) in &agents {
+                // Reading working memory is the slow part of a stop. Skip it
+                // when another run has already started (an application that
+                // runs its agents a decision at a time), and for agents not
+                // being shown: they are read when a client asks for them.
+                let skip = {
+                    let mut state = self.state.lock().unwrap();
+                    let skip = state.running || state.shown.is_some_and(|s| s != *id);
+                    if skip && let Some(t) = state.thread(*id) {
+                        t.snapshot_stale = true;
+                        // The next run from the debugger keyframes it first.
+                        t.wm_dirty = true;
+                    }
+                    skip
+                };
+                if skip {
+                    continue;
+                }
                 if let Err(e) = self.refresh_state(name) {
                     self.send_event(
                         "output",
@@ -1603,14 +1644,17 @@ impl Shared {
             }
         }
         let names: Vec<String> = agents.iter().map(|a| a.1.clone()).collect();
-        let sample_rl = {
+        let (sample_rl, running_again) = {
             let state = self.state.lock().unwrap();
-            state.rl_watch && !state.fast
+            (state.rl_watch && !state.fast, state.running)
         };
-        if sample_rl {
-            self.sample_rl(&names);
+        // Sampling, too, would only hold up a run that has already started.
+        if !running_again {
+            if sample_rl {
+                self.sample_rl(&names);
+            }
+            self.sample_perf(&names);
         }
-        self.sample_perf(&names);
         self.flush_trace_events();
         let first = agents.first().map_or(1, |a| a.0);
         let hits = std::mem::take(&mut self.state.lock().unwrap().hits);
@@ -1757,10 +1801,14 @@ mod tests {
 
     impl Harness {
         fn new() -> Self {
+            Self::with_kernel(Arc::new(FakeKernel::new()))
+        }
+
+        fn with_kernel(kernel: Arc<FakeKernel>) -> Self {
             let events = Arc::new(Mutex::new(Vec::new()));
             let sink_events = events.clone();
             let session = Session::with_adapter(
-                Arc::new(FakeKernel::new()),
+                kernel,
                 Arc::new(move |m| sink_events.lock().unwrap().push(m)),
             )
             .unwrap();
@@ -1914,6 +1962,36 @@ mod tests {
             assert_eq!(user["wmes"], false, "{t}");
             assert_eq!(user["preferences"], false, "{t}");
         }
+    }
+
+    #[test]
+    fn reads_working_memory_at_a_stop_only_for_the_agent_shown() {
+        let kernel = Arc::new(FakeKernel::new());
+        let mut h = Harness::with_kernel(kernel.clone());
+        h.ok("soar/createAgent", json!({"name": "soar2"}));
+        // The client shows soar1.
+        h.ok("soar/state", json!({"threadId": 1}));
+        let reads = |agent: &str| {
+            kernel
+                .commands()
+                .iter()
+                .filter(|(a, c)| a == agent && c.starts_with("print --internal"))
+                .count()
+        };
+        // A new agent's first read happens on its own thread.
+        let start = std::time::Instant::now();
+        while reads("soar2") == 0 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (one, two) = (reads("soar1"), reads("soar2"));
+        h.ok("soar/run", json!({"unit": "decision", "count": 2}));
+        h.wait_event("stopped");
+        assert_eq!(reads("soar1"), one + 1, "the shown agent is read");
+        assert_eq!(reads("soar2"), two, "the other agent is not");
+        // Showing soar2 reads it then, and it is up to date.
+        let s = h.ok("soar/state", json!({"threadId": 2}));
+        assert_eq!(reads("soar2"), two + 1);
+        assert_eq!(s["decision"], 2, "{s}");
     }
 
     #[test]
