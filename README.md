@@ -20,10 +20,13 @@ To publish a new release, run the **Release** workflow from the Actions tab with
 | `crates/server` | `soar-debug-server`, the core without a user interface, speaking the protocol over stdio or TCP (`--port N`), for Visual Soar and IDEs |
 | `app` | The standalone debugger: a React + TypeScript UI (Vite) in `app/src`, and the Tauri 2 shell that links the core in `app/src-tauri` |
 | `docs/design` | Design proposal and mockups |
+| `docs/integration` | Guide for using the debugger and Soar-Rust with Soar applications |
 
 ## Using it
 
 The [user manual](docs/manual/user-manual.md) explains the debugger in full.
+
+To debug an application's agent (such as DroneSoar or THOR-Soar), or to run it on Soar-Rust, see the [application integration guide](docs/integration/app-integration-guide.md).
 
 The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** (linked into the debugger, and can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
 
