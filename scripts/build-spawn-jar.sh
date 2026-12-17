@@ -9,7 +9,12 @@ build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 javac --release 8 -Xlint:-options -d "$build/classes" "$dir/src/SoarJavaDebugger.java"
 printf 'Main-Class: SoarJavaDebugger\n' > "$build/manifest.txt"
-# Fixed timestamps keep the jar the same from build to build.
+# Fixed timestamps keep the jar the same from build to build (--date needs
+# JDK 17 or later; older ones still build it).
 find "$build/classes" -exec touch -t 202601010000 {} +
-(cd "$build/classes" && jar --create --file "$dir/SoarJavaDebugger.jar" --manifest "$build/manifest.txt" --date=2026-01-01T00:00:00Z .)
+date_opt=()
+if jar --help 2>&1 | grep -q -- '--date'; then
+  date_opt=(--date=2026-01-01T00:00:00Z)
+fi
+(cd "$build/classes" && jar --create --file "$dir/SoarJavaDebugger.jar" --manifest "$build/manifest.txt" "${date_opt[@]}" .)
 echo "built $dir/SoarJavaDebugger.jar"
