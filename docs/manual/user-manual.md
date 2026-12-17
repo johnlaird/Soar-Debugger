@@ -56,22 +56,21 @@ The debugger remembers your choice. When you disconnect or close the debugger, t
 
 ## 3. The main window
 
-The toolbar runs across the top. It has:
+The toolbar is one line across the top. It has:
 
-- the **layout switch**: **Run** (trace, state and timeline), **Rules**, **Memories**, **Datamap** (section 14) and **Settings** (what the trace shows, section 6);
+- the **layout switch**: **Run** (trace, state and timeline), **Rules**, **Memories**, **Datamap** (section 14) and **Settings** (what the trace shows, section 6, and the appearance, below);
 - one **tab per agent**, and **+** to create an agent;
-- the **run controls** (section 4);
-- **Source…**, to load a file (section 5);
 - **Checkpoint…**, to save the agent to a file and resume from it in a later run (section 13; only for a kernel the debugger started);
 - the **decision counter**, a running light and the kernel's name;
-- **Appearance**, to change colours and fonts (below);
 - **Disconnect**.
+
+The **commands bar** holds the run controls (section 4), the **Watch…** level and **Source…** (section 5). In the Run layout it sits between the three middle panes and the decision timeline; in the other layouts it is at the bottom of the window.
 
 In the Run layout, the left column holds the goal stack; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector, the preferences and the rule matches; the footer holds the breakpoints and the decision timeline.
 
 **Resizing the panes.** Drag the bar between the left column and the centre, or between the centre and the right column, to make the columns wider or narrower; drag the bar above the footer to make the three middle panes taller or shorter. The bars light up blue under the pointer. They also move with the arrow keys once clicked (Shift for bigger steps), and a double-click puts back the default sizes. The sizes are kept for the next session.
 
-**Appearance.** The **Appearance** menu (also on the connect panel) sets:
+**Appearance.** The **Appearance** section of the Settings layout (a menu on the connect panel) sets:
 
 - the **background** colour behind and around the panels: Slate (the default), three light rust tones (Light rust, Pale rust, Terracotta), Sand, Sage, Sky or Lavender; the panels themselves stay white so text keeps its contrast;
 - the **font** for the interface and the **trace font** (a monospaced font for the trace, prompt and rules);
@@ -106,7 +105,7 @@ Turning it off brings back your trace settings and starts recording again from t
 
 ## 5. Loading files
 
-Press **Source…** in the toolbar, pick a `.soar` file in the dialog, and the debugger runs `source` on it in the current agent. The dialog opens in the folder you last loaded from. You can still type `source path/to/file.soar` at the prompt.
+Press **Source…** in the commands bar, pick a `.soar` file in the dialog, and the debugger runs `source` on it in the current agent. The dialog opens in the folder you last loaded from. You can still type `source path/to/file.soar` at the prompt.
 
 Paths with spaces and Windows paths are handled for you: the debugger passes the path to Soar with forward slashes, and in braces when it has spaces.
 

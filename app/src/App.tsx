@@ -459,6 +459,28 @@ export function App({ transport }: { transport: Transport }) {
             </form>
           )}
         </nav>
+        {connected.checkpoints && (
+          <button
+            type="button"
+            disabled={running}
+            title="Save this agent as it is now to a file, to resume from it in a later run (start page: Resume from a checkpoint)"
+            onClick={() => void saveCheckpoint()}
+          >
+            Checkpoint…
+          </button>
+        )}
+        <span className="decision">Decision {decision ?? "–"}</span>
+        <span className="status" role="status" title={notice ?? undefined}>
+          <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
+          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
+        </span>
+        <button type="button" onClick={() => void disconnect()}>
+          Disconnect
+        </button>
+      </header>
+
+      {/* The commands: between the middle panes and the decision timeline. */}
+      <div className="command-bar" role="toolbar" aria-label="Commands">
         <div className="run-controls" role="group" aria-label="Run controls">
           {canStepBack && (
             <>
@@ -548,26 +570,7 @@ export function App({ transport }: { transport: Transport }) {
         >
           Source…
         </button>
-        {connected.checkpoints && (
-          <button
-            type="button"
-            disabled={running}
-            title="Save this agent as it is now to a file, to resume from it in a later run (start page: Resume from a checkpoint)"
-            onClick={() => void saveCheckpoint()}
-          >
-            Checkpoint…
-          </button>
-        )}
-        <span className="decision">Decision {decision ?? "–"}</span>
-        <span className="status" role="status" title={notice ?? undefined}>
-          <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
-          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
-        </span>
-        {appearanceMenu}
-        <button type="button" onClick={() => void disconnect()}>
-          Disconnect
-        </button>
-      </header>
+      </div>
 
       <aside className="left" hidden={layout !== "debug"}>
         <GoalStack
@@ -754,6 +757,7 @@ export function App({ transport }: { transport: Transport }) {
         <main className="rules-area">
           {current !== null ? (
             <SettingsView
+              appearance={<AppearanceMenu inline value={appearance} onChange={setAppearance} />}
               client={client}
               threadId={current}
               version={versions[current] ?? 0}

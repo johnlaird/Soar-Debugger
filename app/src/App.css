@@ -39,10 +39,11 @@ button:disabled {
 .window {
   display: grid;
   grid-template-columns: var(--left-w, 240px) minmax(0, 1fr) var(--right-w, 380px);
-  grid-template-rows: auto minmax(0, 1fr) var(--bottom-h, 250px);
+  grid-template-rows: auto minmax(0, 1fr) auto var(--bottom-h, 250px);
   grid-template-areas:
     "toolbar toolbar toolbar"
     "left center right"
+    "commands commands commands"
     "timeline timeline timeline";
   height: 100vh;
   gap: 1px;
@@ -104,11 +105,22 @@ button:disabled {
   width: 110px;
 }
 
+/* The commands bar: run controls and Source…, above the decision timeline
+   (and at the foot of the other layouts). */
+.command-bar {
+  grid-area: commands;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 10px;
+}
+
 .run-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  margin-left: 8px;
 }
 
 .run-n {
@@ -997,10 +1009,11 @@ a.id.selected,
 .window.layout-datamap,
 .window.layout-settings {
   grid-template-columns: 1fr;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "toolbar"
-    "rules";
+    "rules"
+    "commands";
 }
 
 .layout-switch {
@@ -1846,7 +1859,8 @@ button.link.current {
   box-shadow: inset 1px 0 0 #fff;
 }
 
-.toolbar {
+.toolbar,
+.command-bar {
   background: linear-gradient(#ffffff, var(--chrome));
   box-shadow:
     inset 0 1px 0 #fff,
@@ -2190,4 +2204,18 @@ textarea:focus-visible {
 .tested-value {
   font-weight: 600;
   text-decoration: underline dotted;
+}
+
+/* Appearance as a Settings section. */
+.appearance-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.appearance-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #57606a;
 }

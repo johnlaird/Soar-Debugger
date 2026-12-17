@@ -559,6 +559,19 @@ describe("App", () => {
     expect(localStorage.getItem("soar-debugger.paneSizes")).toBeNull();
   });
 
+  it("puts the run commands in a bar above the timeline, in every layout", async () => {
+    await attached();
+    const bar = screen.getByRole("toolbar", { name: "Commands" });
+    for (const name of ["Step phase", "Step decision", "Run", "Stop", "Fast Execution", "Source…"])
+      expect(within(bar).getByRole("button", { name })).toBeTruthy();
+    expect(within(bar).getByRole("combobox", { name: "Watch level" })).toBeTruthy();
+    const top = document.querySelector("header.toolbar") as HTMLElement;
+    expect(within(top).queryByRole("button", { name: "Step phase" })).toBeNull();
+    expect(within(top).getByText(/Decision/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Rules" }));
+    expect(screen.getByRole("toolbar", { name: "Commands" })).toBe(bar);
+  });
+
   it("searches the trace", async () => {
     await attached();
     type("print s1");
@@ -878,8 +891,10 @@ describe("App", () => {
 
   it("changes and saves the background, fonts and font size", async () => {
     await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
-    const menu = screen.getByRole("dialog", { name: "Appearance" });
+    // Appearance is in the Settings layout, not the toolbar.
+    expect(screen.queryByRole("button", { name: "Appearance" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    const menu = screen.getByRole("region", { name: "Appearance" });
     fireEvent.click(within(menu).getByRole("button", { name: "Light rust" }));
     fireEvent.change(within(menu).getByLabelText("Font size"), { target: { value: "16" } });
     const root = document.documentElement.style;

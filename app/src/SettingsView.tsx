@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { CoreClient, TraceWindow, WatchSettings } from "./protocol";
 import {
   FOLD_OPTIONS,
@@ -11,6 +11,8 @@ import {
 } from "./TraceView";
 
 interface Props {
+  /** The Appearance section (background, fonts, size). */
+  appearance: ReactNode;
   client: CoreClient;
   threadId: number;
   /** Changes whenever the trace may have changed (a watch command adds a line). */
@@ -28,9 +30,20 @@ interface Props {
 /**
  * The Settings layout: what the trace shows (the agent's watch settings,
  * changed through the watch command, plus the debugger's own filters) and
- * what it folds. Kept out of the Run layout so the trace has the room.
+ * what it folds, and the window's appearance. Kept out of the Run layout so
+ * the trace has the room.
  */
-export function SettingsView({ client, threadId, version, onCommand, extras, onExtras, fold, onFold }: Props) {
+export function SettingsView({
+  appearance,
+  client,
+  threadId,
+  version,
+  onCommand,
+  extras,
+  onExtras,
+  fold,
+  onFold,
+}: Props) {
   const [watch, setWatch] = useState<WatchSettings | null>(null);
   useEffect(() => {
     let live = true;
@@ -113,6 +126,7 @@ export function SettingsView({ client, threadId, version, onCommand, extras, onE
           </label>
         ))}
       </section>
+      {appearance}
     </div>
   );
 }
