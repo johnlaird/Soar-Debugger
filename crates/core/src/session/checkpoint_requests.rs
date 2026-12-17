@@ -67,6 +67,10 @@ impl Session {
         let seed = match (kind, seed) {
             (_, Some(s)) => Some(s),
             ("csoar", None) => Some(checkpoint::new_seed()),
+            // (an installed soar-sml seeds its generator as CSoar does)
+            ("soar-rust", None) if !adapter.kernel_info().name.ends_with("(embedded)") => {
+                Some(checkpoint::new_seed())
+            }
             _ => None,
         };
         let seed = seed.filter(|s| {

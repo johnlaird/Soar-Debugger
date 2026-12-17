@@ -527,7 +527,7 @@ impl Session {
                     Some("soar-rust")
                 ) =>
             {
-                self.launch_embedded(req)
+                self.launch_soar_rust(req)
             }
             "launch" => {
                 let soar = args
