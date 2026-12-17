@@ -57,6 +57,8 @@ enum Incoming {
     /// An event, with a channel to signal once it is handled when its
     /// acknowledgement waits for that.
     Event(Element, Option<mpsc::Sender<()>>),
+    /// A response that could not be read, by the id of the request it answers.
+    Unreadable(u64, String),
     Closed(String),
 }
 
@@ -362,8 +364,40 @@ fn read_loop(
             Ok(None) => break "the kernel closed the connection".to_owned(),
             Err(e) => break e.to_string(),
         };
-        let Ok(el) = Element::parse(&text) else {
-            continue; // not XML: skip it rather than drop the connection
+        let el = match Element::parse(&text) {
+            Ok(el) => el,
+            Err(e) => {
+                // Not readable, even after replacing the characters XML
+                // forbids. The kernel still waits for its acknowledgement
+                // (or the debugger for its response), so give that, and say
+                // what was lost rather than hang.
+                let warning = format!(
+                    "The debugger could not read a message from the kernel ({e}); it was skipped."
+                );
+                match xml::root_attr(&text, "doctype") {
+                    Some("call") => {
+                        if let Some(id) = xml::root_attr(&text, "id") {
+                            let our_id = inner.next_id.fetch_add(1, Ordering::SeqCst);
+                            let sent = frame(&xml::ack(our_id, id)).and_then(|f| {
+                                let _guard = inner.writer.lock().unwrap();
+                                acker.write_all(&f)
+                            });
+                            if sent.is_err() {
+                                break "could not acknowledge an event".to_owned();
+                            }
+                        }
+                    }
+                    Some("response") => {
+                        if let Some(ack) = xml::root_attr(&text, "ack").and_then(|a| a.parse().ok())
+                        {
+                            let _ = tx.send(Incoming::Unreadable(ack, e.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+                inner.emit(KernelEvent::Warning(warning));
+                continue;
+            }
         };
         match el.attr("doctype") {
             Some("response") => {
@@ -419,6 +453,13 @@ fn dispatch_loop(rx: &mpsc::Receiver<Incoming>, inner: &std::sync::Weak<Inner>) 
             Incoming::Response(ack, el) => {
                 if let Some(tx) = inner.pending.lock().unwrap().remove(&ack) {
                     let _ = tx.send(Ok(el));
+                }
+            }
+            Incoming::Unreadable(ack, e) => {
+                if let Some(tx) = inner.pending.lock().unwrap().remove(&ack) {
+                    let _ = tx.send(Err(AdapterError::Command(format!(
+                        "the kernel's answer could not be read: {e}"
+                    ))));
                 }
             }
             Incoming::Event(el, done) => {
@@ -623,5 +664,105 @@ fn phase_from_sml(n: &str) -> Option<&'static str> {
 impl Drop for SmlAdapter {
     fn drop(&mut self) {
         self.inner.close("closed by the debugger");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// A reader on one end of a local socket; the test plays the kernel on
+    /// the other end.
+    type Events = Arc<Mutex<Vec<KernelEvent>>>;
+
+    fn reader_with_kernel() -> (TcpStream, mpsc::Receiver<Incoming>, Events) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (kernel, _) = listener.accept().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let listener: Listener = Arc::new(move |e| seen.lock().unwrap().push(e));
+        let inner = Arc::new(Inner {
+            writer: Mutex::new(ours.try_clone().unwrap()),
+            next_id: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            closed: Mutex::new(None),
+            listener: Mutex::new(Some(listener)),
+            info: Mutex::new(KernelInfo {
+                name: "test".to_owned(),
+                supports_step_back: false,
+            }),
+            fast: AtomicBool::new(false),
+            own_host: AtomicBool::new(false),
+            quiet_run: Mutex::new(false),
+            hold_acks: AtomicBool::new(false),
+        });
+        let (tx, rx) = mpsc::channel();
+        let reader_inner = inner.clone();
+        let acker = ours.try_clone().unwrap();
+        std::thread::spawn(move || read_loop(ours, acker, &reader_inner, &tx));
+        (kernel, rx, events)
+    }
+
+    fn send(kernel: &mut TcpStream, xml: &str) {
+        kernel.write_all(&frame(xml).unwrap()).unwrap();
+    }
+
+    fn receive(kernel: &mut TcpStream) -> Element {
+        kernel
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        Element::parse(&read_frame(kernel).unwrap().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn acknowledges_an_event_with_characters_xml_forbids() {
+        let (mut kernel, rx, _) = reader_with_kernel();
+        send(
+            &mut kernel,
+            "<sml doctype=\"call\" id=\"5\"><command name=\"xml\"><arg param=\"eventid\">xml-trace-output</arg><arg param=\"agent\">soar</arg></command><trace><message>\u{2}print #ID1</message></trace></sml>",
+        );
+        assert_eq!(receive(&mut kernel).attr("ack"), Some("5"));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Incoming::Event(..))
+        ));
+    }
+
+    #[test]
+    fn acknowledges_an_unreadable_event_and_warns() {
+        let (mut kernel, _rx, events) = reader_with_kernel();
+        send(
+            &mut kernel,
+            "<sml doctype=\"call\" id=\"9\"><trace><<<</sml>",
+        );
+        assert_eq!(receive(&mut kernel).attr("ack"), Some("9"));
+        // The warning follows the acknowledgement.
+        let warned = || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, KernelEvent::Warning(w) if w.contains("could not read")))
+        };
+        let start = std::time::Instant::now();
+        while !warned() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(warned());
+    }
+
+    #[test]
+    fn fails_a_request_whose_answer_is_unreadable() {
+        let (mut kernel, rx, _) = reader_with_kernel();
+        send(
+            &mut kernel,
+            "<sml doctype=\"response\" id=\"3\" ack=\"12\"><<<</sml>",
+        );
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Incoming::Unreadable(12, _)) => {}
+            _ => panic!("no unreadable response"),
+        }
     }
 }

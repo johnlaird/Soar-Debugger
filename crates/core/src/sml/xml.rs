@@ -48,7 +48,8 @@ impl Element {
     }
 
     pub fn parse(xml: &str) -> Result<Element, String> {
-        let xml = protect_attribute_newlines(xml);
+        let xml = replace_forbidden_chars(xml);
+        let xml = protect_attribute_newlines(&xml);
         let doc = roxmltree::Document::parse(&xml).map_err(|e| e.to_string())?;
         Ok(Self::from_node(doc.root_element()))
     }
@@ -76,6 +77,41 @@ impl Element {
 /// The kernel writes newlines inside attribute values as they are (for
 /// example in `<rhs_write string="...">`), and XML parsers turn those into
 /// spaces. Writing them as character references keeps them.
+/// Replaces the characters XML 1.0 forbids (control characters other than
+/// tab, newline and carriage return) with U+FFFD. Some kernels send them:
+/// Soar-Rust 0.0.5 puts an internal U+0002 marker in the text of a
+/// `(cmd ...)` inside `(log ...)`, and one bad character would otherwise
+/// make the whole message unreadable.
+pub fn replace_forbidden_chars(xml: &str) -> std::borrow::Cow<'_, str> {
+    let forbidden = |c: char| {
+        (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{FFFE}' | '\u{FFFF}')
+    };
+    if !xml.contains(forbidden) {
+        return std::borrow::Cow::Borrowed(xml);
+    }
+    std::borrow::Cow::Owned(
+        xml.chars()
+            .map(|c| if forbidden(c) { '\u{FFFD}' } else { c })
+            .collect(),
+    )
+}
+
+/// An attribute of a message's root element, read without parsing the
+/// message: for a message that is not well-formed XML, so that it can still
+/// be acknowledged or matched to its request.
+pub fn root_attr<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let start = xml.find('<')?;
+    let tag = &xml[start..start + xml[start..].find('>')?];
+    let key = format!(" {name}=");
+    let at = tag.find(&key)? + key.len();
+    let quote = tag[at..]
+        .chars()
+        .next()
+        .filter(|q| matches!(q, '"' | '\''))?;
+    let rest = &tag[at + 1..];
+    Some(&rest[..rest.find(quote)?])
+}
+
 fn protect_attribute_newlines(xml: &str) -> std::borrow::Cow<'_, str> {
     if !xml.contains(['\n', '\r', '\t']) {
         return std::borrow::Cow::Borrowed(xml);
@@ -163,6 +199,24 @@ pub fn ack(id: u64, ack: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_message_with_characters_xml_forbids() {
+        // Soar-Rust 0.0.5: a (cmd ...) inside (log ...) leaves a U+0002 marker.
+        let xml = "<sml doctype=\"call\" id=\"7\"><trace><message>\u{2}print #ID1</message></trace></sml>";
+        let el = Element::parse(xml).unwrap();
+        assert_eq!(el.attr("id"), Some("7"));
+        assert_eq!(el.child("trace").unwrap().all_text(), "\u{FFFD}print #ID1");
+    }
+
+    #[test]
+    fn finds_root_attributes_without_parsing() {
+        let xml = "<sml smlversion=\"1.0\" doctype='call' id=\"42\"><bad <<</sml>";
+        assert_eq!(root_attr(xml, "id"), Some("42"));
+        assert_eq!(root_attr(xml, "doctype"), Some("call"));
+        assert_eq!(root_attr(xml, "ack"), None);
+        assert_eq!(root_attr("no xml here", "id"), None);
+    }
 
     #[test]
     fn builds_a_cmdline_call() {
