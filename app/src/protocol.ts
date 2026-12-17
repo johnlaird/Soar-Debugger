@@ -68,6 +68,22 @@ export const offlineTransport: Transport = {
   listen: () => () => {},
 };
 
+/** Command-line options: `-remote -port N -agent NAME` from SpawnDebugger. */
+export interface StartupOptions {
+  attach: boolean;
+  host: string | null;
+  port: number | null;
+  agent: string | null;
+  ignored: string[];
+}
+
+/** The desktop app's command-line options; none outside the app. */
+export async function startupOptions(): Promise<StartupOptions | null> {
+  if (!inTauri()) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<StartupOptions>("startup_options");
+}
+
 export function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }

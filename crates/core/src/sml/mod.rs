@@ -95,6 +95,10 @@ struct Inner {
 }
 
 /// A connection to a kernel over SML.
+/// The name the debugger gives its kernel connection: the Soar Java
+/// Debugger's, which applications wait for after `Agent::SpawnDebugger`.
+pub const DEBUGGER_CLIENT_NAME: &str = "java-debugger";
+
 pub struct SmlAdapter {
     inner: Arc<Inner>,
 }
@@ -199,12 +203,6 @@ impl SmlAdapter {
                 self.inner.info.lock().unwrap().name = name;
             }
         }
-        // Optional: tells other clients who we are.
-        let _ = self.inner.call(
-            "set_connection_info",
-            false,
-            &[("name", "soar-debugger"), ("status", "ready")],
-        );
         for event in SYSTEM_EVENTS {
             // Older or partial kernels may not know every event.
             let _ = self
@@ -215,6 +213,20 @@ impl SmlAdapter {
             self.inner.register_trace(&agent)?;
             self.inner.setup_snapshots(&agent);
         }
+        // Tells other clients who we are, once set up. Applications that
+        // call `Agent::SpawnDebugger` wait for a connection named
+        // "java-debugger" (sml_Names::kDebuggerClient) whose status is
+        // "ready", so the debugger answers to the Java debugger's name. The
+        // kernel rejects the call unless all three values are given.
+        let _ = self.inner.call(
+            "set_connection_info",
+            false,
+            &[
+                ("name", DEBUGGER_CLIENT_NAME),
+                ("status", "ready"),
+                ("agent-status", "ready"),
+            ],
+        );
         Ok(())
     }
 

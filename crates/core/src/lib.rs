@@ -27,6 +27,8 @@
 //!   the agent runs, with coverage.
 //! - [`checkpoint`]: an agent saved to a file, to be restored in a later
 //!   run by replaying what the debugger did to it.
+//! - [`startup`]: the command-line options, including the ones
+//!   `Agent::SpawnDebugger` passes to the Soar Java Debugger.
 
 pub mod adapter;
 pub mod breakpoints;
@@ -41,6 +43,7 @@ pub mod protocol;
 pub mod rules;
 pub mod session;
 pub mod sml;
+pub mod startup;
 pub mod state;
 pub mod trace;
 
