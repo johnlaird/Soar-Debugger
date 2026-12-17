@@ -21,7 +21,7 @@ This guide explains how to debug an application's Soar agent with the new Soar D
 
 | Setup | Kernel | Change to your application | Debugger | Step back |
 | --- | --- | --- | --- | --- |
-| **A** | CSoar (Soar 9.6), in your application as now | None, if it already creates its kernel with a listener port (the default). Turn off SpawnDebugger. | Attach to your application's port | No |
+| **A** | CSoar (Soar 9.6), in your application as now | None, if it already creates its kernel with a listener port (the default). | Started by your application's SpawnDebugger (next release), or attach to your application's port | No |
 | **B** | Soar-Rust's `soar-sml`, a separate program | Connect with `CreateRemoteConnection` instead of creating a kernel (a few lines) | Attach to `soar-sml`'s port | Yes, agent only |
 | **C** | Soar-Rust in-process (Python only) | None: put Soar-Rust's `python` folder on `PYTHONPATH` | Not available | No |
 
@@ -69,6 +69,8 @@ Your application already runs a CSoar kernel. If it creates the kernel with a li
 - Python: `sml.Kernel.CreateKernelInNewThread()`
 
 Steps:
+
+If your application calls SpawnDebugger, the next debugger release can be started that way instead: see section 6, and skip these steps.
 
 1. Turn off your application's SpawnDebugger (see section 6), so it doesn't start the Java debugger and wait for it.
 2. Start your application.
@@ -151,34 +153,22 @@ Remove Soar 9.6's own `bin`/`lib` folder from `PYTHONPATH` so the two modules ar
 
 ## 6. Replacing SpawnDebugger
 
-Many applications start the Java debugger with `agent.SpawnDebugger(port)` and then wait until an SML client named `java-debugger` reports that it is ready. The Soar Debugger 0.2.0 can't be spawned this way:
+Many applications start the Java debugger with `agent.SpawnDebugger(port)` and then wait until an SML connection named `java-debugger` reports that it is `ready`. SpawnDebugger always runs `java -jar SoarJavaDebugger.jar -remote -port N -agent NAME` (`java.exe` on Windows). It looks for `SoarJavaDebugger.jar` first in the folder your application runs from, then in `SOAR_HOME`, then in the folder of Soar's library, unless you give the jar's path as a second argument.
 
-- It has no command-line options, so a program that starts it can't tell it which port to attach to. You press **Attach** yourself (the host and port are remembered).
-- It names its connection `soar-debugger`, so an application that waits for `java-debugger` waits forever.
+**With the next debugger release (after 0.2.0), and builds from main now,** SpawnDebugger can start the Soar Debugger with no change to your application:
 
-What to do now:
+1. Install the Soar Debugger. It comes with a small `SoarJavaDebugger.jar` (3.5 KB), installed next to its program: on Windows `%LOCALAPPDATA%\Soar Debugger\` (`.exe` installer) or `C:\Program Files\Soar Debugger\` (`.msi`); on Linux `/usr/lib/Soar Debugger/`. It is also a download on the releases page.
+2. Copy that jar into the folder your application runs from, so SpawnDebugger finds it before the Java debugger's jar. Or pass its path: `agent.SpawnDebugger(port, "C:/path/to/SoarJavaDebugger.jar")`.
+3. Keep Java on the `PATH` (SpawnDebugger runs `java`).
+4. Start your application as usual. The jar starts the Soar Debugger with the same options; the debugger attaches to your application's kernel at that port, shows that agent, and names its connection `java-debugger` with status `ready`, so your application stops waiting and goes on.
 
-1. Turn SpawnDebugger off in your application (for example a `spawn_debuggers` setting, or `spawn_debugger = false` in pysoarlib).
-2. Start your application, then attach the debugger by hand (section 3 or 4.3).
+The jar finds the debugger next to itself, where the installers put it, or on the `PATH`. To use another copy (for example the Linux AppImage), set the environment variable `SOAR_DEBUGGER` to its program. To go back to the Java debugger, remove the copied jar from your application's folder.
 
-If your application should wait for a debugger before it runs, wait for either name. A sketch in Java (untested; the same calls exist in C++ and Python):
+This works with CSoar (setup A) and with Soar-Rust's `soar-sml` when your application connects with `CreateRemoteConnection` (setup B): SpawnDebugger's port is then `soar-sml`'s. It was tested on Linux with Soar 9.6.5 and Soar-Rust 0.0.7, from a C++ application that spawns the debugger and waits for `java-debugger`; Windows has not been tried yet.
 
-```java
-// Wait until a debugger, old or new, is connected and ready.
-static boolean debuggerReady(Kernel kernel) {
-    kernel.GetAllConnectionInfo();
-    for (int i = 0; i < kernel.GetNumberConnections(); i++) {
-        String name = kernel.GetConnectionName(i);
-        if ((name.equals("java-debugger") || name.equals("soar-debugger"))
-                && "ready".equals(kernel.GetConnectionStatus(name))) {
-            return true;
-        }
-    }
-    return false;
-}
-```
+You can also start the debugger by hand with the same options: `soar-debugger-app -remote -port 12121 -agent soar` (`-ip HOST` for a kernel on another computer).
 
-A later debugger release could take a host and port on its command line, so that an application could start it and have it attach on its own. That isn't in 0.2.0.
+**With Soar Debugger 0.2.0,** spawning doesn't work: 0.2.0 takes no command-line options and doesn't report itself as `java-debugger`, so an application that spawns it waits forever. Turn SpawnDebugger off in your application (for example a `spawn_debuggers` setting, or `spawn_debugger = false` in pysoarlib), start your application, and attach the debugger by hand (section 3 or 4.3).
 
 ## 7. Stepping back and checkpoints with an application
 
@@ -213,7 +203,7 @@ The full list is in the `README.txt` that comes with each Soar-Rust build. Repor
 | Symptom | Likely cause and fix |
 | --- | --- |
 | The debugger can't attach ("connection refused") | Nothing is listening on that port yet. Start your application (setup A) or `soar-sml` (setup B) first, and check the port. |
-| Your application hangs at start-up | It is waiting for the Java debugger (`java-debugger`). Turn SpawnDebugger off (section 6). |
+| Your application hangs at start-up | It is waiting for a debugger named `java-debugger`. With Soar Debugger 0.2.0, turn SpawnDebugger off; with later builds, check that SpawnDebugger finds the Soar Debugger's `SoarJavaDebugger.jar` and that `java` is on the `PATH` (section 6). |
 | `CreateRemoteConnection` fails | `soar-sml` isn't running, is on another port, or another program already holds the port (`soar-sml: cannot listen on port ...`). |
 | The agent ran before you attached | Make your application wait before running, then start runs from the debugger. |
 | No **Step back** button | The kernel is CSoar or a Soar-Rust older than 0.0.7. |
@@ -228,7 +218,7 @@ The full list is in the `README.txt` that comes with each Soar-Rust build. Repor
 
 DroneSoar creates its kernel with `Kernel.CreateKernelInNewThread(12121)` and, when `soar.spawn_debuggers` (in the scenario file) or an entity's `spawn-debugger` is true, calls `agent.SpawnDebugger(12121)` and waits for `java-debugger`.
 
-- **Setup A (CSoar):** set `spawn_debuggers = false` (and any per-entity `spawn-debugger` to false), start DroneSoar with its `.bat` file, then attach the Soar Debugger to `127.0.0.1:12121`.
+- **Setup A (CSoar):** with the next debugger release, copy the Soar Debugger's `SoarJavaDebugger.jar` into `Johns-DroneSoar/` (the folder the `.bat` files run from), keep `spawn_debuggers = true`, and start DroneSoar: each spawned debugger attaches to port 12121 and shows its entity's agent. With 0.2.0, set `spawn_debuggers = false` (and any per-entity `spawn-debugger` to false), start DroneSoar with its `.bat` file, then attach the Soar Debugger to `127.0.0.1:12121`.
 - **Setup B (Soar-Rust):** start `soar-sml.exe --port 12121` first. In DroneSoar's kernel set-up, replace `Kernel.CreateKernelInNewThread(12121)` with `Kernel.CreateRemoteConnection(true, "localhost", 12121)`. DroneSoar's `SoarConfig` has a commented-out `remote` setting that is a natural place to choose between the two. DroneSoar creates its agents and sources its rules as before. Then attach the debugger to port 12121.
 
 ### THOR-Soar (Python, pysoarlib)
