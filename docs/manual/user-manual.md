@@ -58,7 +58,7 @@ The debugger remembers your choice. When you disconnect or close the debugger, t
 
 The toolbar runs across the top. It has:
 
-- the **layout switch**: **Run** (trace, state and timeline), **Rules**, **Memories** and **Datamap** (section 14);
+- the **layout switch**: **Run** (trace, state and timeline), **Rules**, **Memories**, **Datamap** (section 14) and **Settings** (what the trace shows, section 6);
 - one **tab per agent**, and **+** to create an agent;
 - the **run controls** (section 4);
 - **Source…**, to load a file (section 5);
@@ -68,6 +68,8 @@ The toolbar runs across the top. It has:
 - **Disconnect**.
 
 In the Run layout, the left column holds the goal stack; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector, the preferences and the rule matches; the footer holds the breakpoints and the decision timeline.
+
+**Resizing the panes.** Drag the bar between the left column and the centre, or between the centre and the right column, to make the columns wider or narrower; drag the bar above the footer to make the three middle panes taller or shorter. The bars light up blue under the pointer. They also move with the arrow keys once clicked (Shift for bigger steps), and a double-click puts back the default sizes. The sizes are kept for the next session.
 
 **Appearance.** The **Appearance** menu (also on the connect panel) sets:
 
@@ -89,7 +91,7 @@ Everything is linked by one selection: clicking an identifier in the trace, the 
 | **Run** | Runs until a breakpoint, a `halt` or **Stop**. |
 | **Stop** | Stops a run. |
 | **Fast Execution** | A switch, green while on. It turns off everything that slows a run: the trace, the decision timeline and its recording, breakpoints and per-stop memory sampling. Runs then go about as fast as Soar does without the debugger. See below. |
-| **Watch…** | Sets Soar's watch level (0 to 5), which decides how much of the trace is shown. |
+| **Watch…** | Sets Soar's watch level (0 to 5), which decides how much of the trace is shown. The Settings layout sets each part separately (section 6). |
 | **◀ Step back**, **◀◀ Back** | Soar-Rust started from the connect panel only; see section 10. |
 
 You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`.
@@ -121,7 +123,7 @@ Paths with spaces and Windows paths are handled for you: the debugger passes the
 
 The buttons are kept between sessions.
 
-**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing, or fold any line by hand. The kind filters (decisions, phases, firings, working-memory changes, preferences, print output, messages, commands) change what is shown, not what is recorded. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name opens it in the Rules layout. A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
+**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing (in Settings), or fold any line by hand. What the trace shows is set in the **Settings** layout. Its **Watch** section shows the agent's watch settings (decisions, phases, firings, working-memory changes, preferences) and the watch level they amount to. They are set by the `watch` command: typing `watch 3` at the prompt ticks decisions, phases and firings there, and ticking a box there runs the matching `trace` command (such as `trace -p`) in the agent. Soar starts at watch 1, so by default the trace shows decisions and the commands you type. Watch settings change what is shown, not what is recorded. **Also show** turns the lines that watch does not govern (print output, messages, commands) on or off, and **Fold** folds the trace by substate, decision, phase or rule firing. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name opens it in the Rules layout. A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
 
 ## 7. Goal stack, working memory and preferences
 

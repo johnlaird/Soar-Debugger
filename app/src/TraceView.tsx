@@ -8,6 +8,7 @@ import type {
   TraceRow,
   TraceWindow,
   ViewSpec,
+  WatchSettings,
 } from "./protocol";
 import { tokenize } from "./soarText";
 
@@ -18,7 +19,7 @@ export function setRowHeight(h: number) {
 }
 const OVERSCAN = 60;
 
-/** Kind filters, as the toolbar groups them. */
+/** Kind filters, as the watch pane groups them. */
 export const KIND_GROUPS: { key: string; label: string; kinds: TraceKind[] }[] = [
   { key: "decisions", label: "Decisions", kinds: ["decision", "state"] },
   { key: "phases", label: "Phases", kinds: ["phase", "subphase"] },
@@ -30,7 +31,51 @@ export const KIND_GROUPS: { key: string; label: string; kinds: TraceKind[] }[] =
   { key: "commands", label: "Commands", kinds: ["command", "output", "error"] },
 ];
 
-const FOLD_OPTIONS: { key: keyof Omit<FoldSpec, "toggled">; label: string }[] = [
+/**
+ * The groups the watch command governs: each is shown when the agent's
+ * watch settings trace it, and its checkbox runs the `trace` command that
+ * turns it on or off. The other groups (print, messages, commands) are not
+ * watch settings, so they are view filters kept in the debugger.
+ */
+export const WATCHED: Record<string, { on: (w: WatchSettings) => boolean; flags: string[] }> = {
+  decisions: { on: (w) => w.decisions, flags: ["-d"] },
+  phases: { on: (w) => w.phases, flags: ["-p"] },
+  firings: {
+    on: (w) => w.defaultRules || w.userRules || w.chunks || w.justifications || w.templates,
+    flags: ["-D", "-u", "-c", "-j", "-T"],
+  },
+  wm: { on: (w) => w.wmes, flags: ["-w"] },
+  prefs: { on: (w) => w.preferences, flags: ["-r"] },
+};
+
+/** The `trace` command that turns a watched group on or off. */
+export function watchCommand(key: string, on: boolean): string {
+  return ["trace", ...(WATCHED[key]?.flags ?? []).map((f) => (on ? f : `${f} remove`))].join(" ");
+}
+
+/** The watch level (0 to 5) these settings are exactly, if any. */
+export function watchLevel(w: WatchSettings): number | null {
+  const firings = [w.defaultRules, w.userRules, w.chunks, w.justifications, w.templates];
+  const all = firings.every(Boolean);
+  const none = !firings.some(Boolean);
+  if (!all && !none) return null;
+  const flags = [w.decisions, w.phases, all, w.wmes, w.preferences];
+  const level = flags.filter(Boolean).length;
+  // Levels are cumulative: watch 3 is decisions, phases and firings.
+  return flags.every((f, i) => f === i < level) ? level : null;
+}
+
+export const WATCH_LEVELS = ["Nothing", "Decisions", "+ Phases", "+ Firings", "+ WM changes", "+ Preferences"];
+
+/** The other groups, which are shown unless switched off in Settings. */
+export const EXTRA_DEFAULT = ["print", "messages", "commands"];
+const DEFAULT_EXTRAS = new Set(EXTRA_DEFAULT);
+
+/** The fold switches (all but the lines folded by hand). */
+export type FoldFlags = Omit<FoldSpec, "toggled">;
+export const FOLD_DEFAULT: FoldFlags = { decisions: false, substates: false, phases: false, firings: false };
+
+export const FOLD_OPTIONS: { key: keyof Omit<FoldSpec, "toggled">; label: string }[] = [
   { key: "substates", label: "Substates" },
   { key: "decisions", label: "Decisions" },
   { key: "phases", label: "Phases" },
@@ -54,6 +99,10 @@ interface Props {
   locate?: { index: number; n: number };
   /** Opens a rule in the rule view; without it, a click prints the rule. */
   onRule?: (rule: string) => void;
+  /** The groups not set by watch that are shown (from Settings). */
+  extras?: Set<string>;
+  /** What is folded (from Settings). */
+  foldFlags?: FoldFlags;
 }
 
 /**
@@ -71,15 +120,29 @@ export function TraceView({
   selectedId,
   locate,
   onRule,
+  extras = DEFAULT_EXTRAS,
+  foldFlags = FOLD_DEFAULT,
 }: Props) {
-  const [groups, setGroups] = useState<Set<string>>(() => new Set(KIND_GROUPS.map((g) => g.key)));
-  const [fold, setFold] = useState<FoldSpec>({
-    decisions: false,
-    substates: false,
-    phases: false,
-    firings: false,
-    toggled: [],
-  });
+  // The agent's watch settings, as the core last reported them.
+  const [watch, setWatch] = useState<WatchSettings | null>(null);
+  const groups: Set<string> = useMemo(
+    () =>
+      new Set(
+        KIND_GROUPS.filter((g) => {
+          const w = WATCHED[g.key];
+          // Until the core reports the settings, show what the kernel traces.
+          return w ? !watch || w.on(watch) : extras.has(g.key);
+        }).map((g) => g.key),
+      ),
+    [watch, extras],
+  );
+  const [fold, setFold] = useState<FoldSpec>(() => ({ ...foldFlags, toggled: [] }));
+  // Switching a fold option (in Settings) resets the lines folded by hand.
+  const [lastFlags, setLastFlags] = useState(foldFlags);
+  if (lastFlags !== foldFlags) {
+    setLastFlags(foldFlags);
+    setFold({ ...foldFlags, toggled: [] });
+  }
   const view: ViewSpec = useMemo(() => {
     // An empty list means every kind.
     const all = groups.size === KIND_GROUPS.length;
@@ -125,12 +188,17 @@ export function TraceView({
     async (start: number | undefined) => {
       const seq = ++fetchSeq.current;
       const count = visibleCount + 2 * OVERSCAN;
-      if (nothingShown) {
-        setTotal(0);
-        setRows(new Map());
-        return;
-      }
       try {
+        if (nothingShown) {
+          // Nothing to show, but the watch settings may change.
+          const w = await client.request<TraceWindow>("soar/trace", { threadId, view, count: 0 });
+          if (seq !== fetchSeq.current) return;
+          const reported = w.userTrace ?? null;
+          setWatch((old) => (JSON.stringify(old) === JSON.stringify(reported) ? old : reported));
+          setTotal(0);
+          setRows(new Map());
+          return;
+        }
         const w = await client.request<TraceWindow>("soar/trace", {
           threadId,
           view,
@@ -138,6 +206,8 @@ export function TraceView({
           count,
         });
         if (seq !== fetchSeq.current) return;
+        const reported = w.userTrace ?? null;
+        setWatch((old) => (JSON.stringify(old) === JSON.stringify(reported) ? old : reported));
         const map = new Map<number, TraceRow>();
         w.rows.forEach((r, i) => map.set(w.start + i, r));
         setTotal(w.total);
@@ -287,39 +357,7 @@ export function TraceView({
 
   return (
     <div className="trace-view">
-      <div className="trace-toolbar" role="toolbar" aria-label="Trace filters">
-        <span className="group" aria-label="Show">
-          {KIND_GROUPS.map((g) => (
-            <label key={g.key} className={`chip ${groups.has(g.key) ? "on" : ""}`}>
-              <input
-                type="checkbox"
-                checked={groups.has(g.key)}
-                onChange={() =>
-                  setGroups((s) => {
-                    const n = new Set(s);
-                    if (n.has(g.key)) n.delete(g.key);
-                    else n.add(g.key);
-                    return n;
-                  })
-                }
-              />
-              {g.label}
-            </label>
-          ))}
-        </span>
-        <span className="group" aria-label="Fold">
-          Fold:
-          {FOLD_OPTIONS.map((o) => (
-            <label key={o.key} className={`chip ${fold[o.key] ? "on" : ""}`}>
-              <input
-                type="checkbox"
-                checked={fold[o.key]}
-                onChange={() => setFold((f) => ({ ...f, [o.key]: !f[o.key], toggled: [] }))}
-              />
-              {o.label}
-            </label>
-          ))}
-        </span>
+      <div className="trace-toolbar" role="toolbar" aria-label="Trace tools">
         <form
           className="group search"
           onSubmit={(e) => {

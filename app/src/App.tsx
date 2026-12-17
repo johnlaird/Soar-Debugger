@@ -5,7 +5,9 @@ import { AppearanceMenu } from "./AppearanceMenu";
 import { DEFAULT_APPEARANCE, applyAppearance, loadAppearance } from "./appearance";
 import { ConnectPanel, type ConnectRequest } from "./ConnectPanel";
 import { Prompt } from "./Prompt";
-import { TraceView } from "./TraceView";
+import { EXTRA_DEFAULT, FOLD_DEFAULT, type FoldFlags, TraceView } from "./TraceView";
+import { SettingsView } from "./SettingsView";
+import { Splitter, usePaneSizes } from "./Splitter";
 import {
   CoreClient,
   type CompletionTarget,
@@ -68,7 +70,12 @@ export function App({ transport }: { transport: Transport }) {
   const [selection, setSelection] = useState<Selection>({});
   const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
   // Stage 3: the rules layout, and a rule to open in it.
-  const [layout, setLayout] = useState<"debug" | "rules" | "memories" | "datamap">("debug");
+  const [layout, setLayout] = useState<"debug" | "rules" | "memories" | "datamap" | "settings">("debug");
+  // Settings layout: what the trace shows besides the watch settings, and folds.
+  const [traceExtras, setTraceExtras] = useState<Set<string>>(() => new Set(EXTRA_DEFAULT));
+  const [traceFold, setTraceFold] = useState<FoldFlags>(FOLD_DEFAULT);
+  // The Run layout's pane sizes, changed by dragging the bars between panes.
+  const [paneSizes, setPaneSizes, resetPaneSizes] = usePaneSizes();
   const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
   // The rule whose matches the Run layout's Rule matches tab shows; `n`
   // changes only when a rule is picked there, which opens the tab.
@@ -389,7 +396,16 @@ export function App({ transport }: { transport: Transport }) {
   );
 
   return (
-    <div className={`window layout-${layout}`}>
+    <div
+      className={`window layout-${layout}`}
+      style={
+        {
+          "--left-w": `${paneSizes.left}px`,
+          "--right-w": `${paneSizes.right}px`,
+          "--bottom-h": `${paneSizes.bottom}px`,
+        } as React.CSSProperties
+      }
+    >
       <header className="toolbar">
         <div className="layout-switch" role="tablist" aria-label="Layout">
           <button type="button" role="tab" aria-selected={layout === "debug"} onClick={() => setLayout("debug")}>
@@ -403,6 +419,9 @@ export function App({ transport }: { transport: Transport }) {
           </button>
           <button type="button" role="tab" aria-selected={layout === "datamap"} onClick={() => setLayout("datamap")}>
             Datamap
+          </button>
+          <button type="button" role="tab" aria-selected={layout === "settings"} onClick={() => setLayout("settings")}>
+            Settings
           </button>
         </div>
         <nav className="agent-tabs" aria-label="Agents">
@@ -612,6 +631,8 @@ export function App({ transport }: { transport: Transport }) {
               onSelectId={(id) => setSelection({ id })}
               selectedId={selection.id}
               locate={locate}
+              extras={traceExtras}
+              foldFlags={traceFold}
             />
             <Prompt
               agent={agent.name}
@@ -644,6 +665,11 @@ export function App({ transport }: { transport: Transport }) {
           />
         )}
       </aside>
+
+      {layout === "debug" &&
+        (["left", "right", "bottom"] as const).map((edge) => (
+          <Splitter key={edge} edge={edge} sizes={paneSizes} onResize={setPaneSizes} onReset={resetPaneSizes} />
+        ))}
 
       <footer className="timeline" hidden={layout !== "debug"}>
         {current !== null && (
@@ -716,6 +742,26 @@ export function App({ transport }: { transport: Transport }) {
                 lookBack(d === decision ? null : d);
                 setLayout("debug");
               }}
+            />
+          ) : (
+            <p className="muted panel">The kernel has no agents.</p>
+          )}
+          {noticeBox}
+        </main>
+      )}
+
+      {layout === "settings" && (
+        <main className="rules-area">
+          {current !== null ? (
+            <SettingsView
+              client={client}
+              threadId={current}
+              version={versions[current] ?? 0}
+              onCommand={runCommand}
+              extras={traceExtras}
+              onExtras={setTraceExtras}
+              fold={traceFold}
+              onFold={setTraceFold}
             />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>

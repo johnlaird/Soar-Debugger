@@ -25,6 +25,18 @@ function fakeCore(): FakeCore {
   let breakpoints: Record<string, unknown>[] = [];
   let listener: ((e: DapEvent) => void) | undefined;
   const records: TraceRow[] = [];
+  // Watch level 1, Soar's default; `watch N` and `trace -p [remove]` change it.
+  const watch = {
+    decisions: true,
+    phases: false,
+    defaultRules: false,
+    userRules: false,
+    chunks: false,
+    justifications: false,
+    templates: false,
+    wmes: false,
+    preferences: false,
+  };
   const push = (kind: TraceRow["kind"], text: string, parent?: number) => {
     const index = records.length;
     records.push({ index, kind, text, decision: decisions, depth: 1, level: parent === undefined ? 0 : 1, parent });
@@ -96,6 +108,24 @@ function fakeCore(): FakeCore {
           if (args.context === "repl") {
             const c = push("command", expression);
             push("output", `fake: ${expression}`, c);
+            const level = /^watch (\d)$/.exec(expression);
+            if (level) {
+              const n = Number(level[1]);
+              const firings = n >= 3;
+              Object.assign(watch, {
+                decisions: n >= 1,
+                phases: n >= 2,
+                defaultRules: firings,
+                userRules: firings,
+                chunks: firings,
+                justifications: firings,
+                templates: firings,
+                wmes: n >= 4,
+                preferences: n >= 5,
+              });
+            }
+            const phases = /^trace -p( remove)?$/.exec(expression);
+            if (phases) watch.phases = !phases[1];
           }
           return [ok({ result: `fake: ${expression}`, soar: { isError: false } })];
         }
@@ -131,6 +161,7 @@ function fakeCore(): FakeCore {
               decision: decisions,
               start,
               rows: rows.slice(start, start + count),
+              userTrace: { ...watch },
             }),
           ];
         }
@@ -483,6 +514,49 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByText("fake: print s1")).toBeNull());
     const last = core.requests.filter((r) => r.command === "soar/trace").at(-1);
     expect((last?.arguments as { view: ViewSpec }).view.fold.toggled).toEqual([0]);
+  });
+
+  it("sets what the trace shows in the Settings layout, through the watch command", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    const box = (section: string, name: string) =>
+      within(screen.getByRole("region", { name: section })).getByLabelText(name) as HTMLInputElement;
+    // Soar's default, watch 1: decisions, plus the commands typed.
+    await waitFor(() => expect(box("Watch", "Decisions").checked).toBe(true));
+    expect(box("Watch", "Phases").checked).toBe(false);
+    expect(box("Watch", "Firings").checked).toBe(false);
+    expect(box("Also show", "Commands").checked).toBe(true);
+    fireEvent.click(box("Watch", "Phases"));
+    await waitFor(() => expect(evaluated(core)).toEqual(["trace -p"]));
+    await waitFor(() => expect(box("Watch", "Phases").checked).toBe(true));
+    expect((within(screen.getByRole("region", { name: "Watch" })).getByLabelText("Watch level") as HTMLSelectElement).value).toBe("2");
+    fireEvent.change(within(screen.getByRole("region", { name: "Watch" })).getByLabelText("Watch level"), { target: { value: "3" } });
+    await waitFor(() => expect(box("Watch", "Firings").checked).toBe(true));
+    fireEvent.click(box("Fold", "Substates"));
+    // The trace follows: firings shown, WM changes not, substates folded.
+    fireEvent.click(screen.getByRole("tab", { name: "Run" }));
+    await waitFor(() => {
+      const last = core.requests.filter((r) => r.command === "soar/trace" && (r.arguments as { view?: ViewSpec } | undefined)?.view).at(-1);
+      const view = (last?.arguments as { view: ViewSpec }).view;
+      expect(view.kinds).toContain("firing");
+      expect(view.kinds).not.toContain("wmeAdd");
+      expect(view.fold.substates).toBe(true);
+    });
+    // The Run layout has no watch switches of its own.
+    expect(screen.queryByRole("region", { name: "Watch" })).toBeNull();
+  });
+
+  it("resizes the Run layout's panes with the bars between them", async () => {
+    await attached();
+    const left = screen.getByRole("separator", { name: "Resize the left pane" });
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("separator", { name: "Resize the timeline pane" }), { key: "ArrowUp", shiftKey: true });
+    expect(JSON.parse(localStorage.getItem("soar-debugger.paneSizes")!)).toEqual({ left: 250, right: 380, bottom: 300 });
+    const window = document.querySelector(".window") as HTMLElement;
+    expect(window.style.getPropertyValue("--left-w")).toBe("250px");
+    fireEvent.doubleClick(left);
+    expect(window.style.getPropertyValue("--left-w")).toBe("240px");
+    expect(localStorage.getItem("soar-debugger.paneSizes")).toBeNull();
   });
 
   it("searches the trace", async () => {

@@ -38,8 +38,8 @@ button:disabled {
 
 .window {
   display: grid;
-  grid-template-columns: 240px 1fr 380px;
-  grid-template-rows: auto 1fr 250px;
+  grid-template-columns: var(--left-w, 240px) minmax(0, 1fr) var(--right-w, 380px);
+  grid-template-rows: auto minmax(0, 1fr) var(--bottom-h, 250px);
   grid-template-areas:
     "toolbar toolbar toolbar"
     "left center right"
@@ -155,6 +155,51 @@ button:disabled {
   grid-area: left;
 }
 
+/* Bars between the Run layout's panes, in the gaps between grid cells. */
+.window > .splitter {
+  z-index: 5;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  touch-action: none;
+}
+
+.window > .splitter:hover,
+.window > .splitter:focus-visible,
+.window > .splitter:active {
+  background: rgba(84, 174, 255, 0.45);
+  outline: none;
+}
+
+.splitter-left,
+.splitter-right {
+  grid-row: 2;
+  width: 8px;
+  cursor: col-resize;
+}
+
+.splitter-left {
+  grid-column: 1;
+  justify-self: end;
+  margin-right: calc(-4px - var(--gap-half, 3px));
+}
+
+.splitter-right {
+  grid-column: 3;
+  justify-self: start;
+  margin-left: calc(-4px - var(--gap-half, 3px));
+}
+
+.splitter-bottom {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  align-self: end;
+  height: 8px;
+  margin-bottom: calc(-4px - var(--gap-half, 3px));
+  cursor: row-resize;
+}
+
 .right {
   grid-area: right;
 }
@@ -237,6 +282,33 @@ button:disabled {
 .hits {
   color: #57606a;
   font-variant-numeric: tabular-nums;
+}
+
+.settings-view {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  overflow: auto;
+}
+
+.settings-view .panel {
+  width: 260px;
+}
+
+.settings-view .hint {
+  margin: 0 0 6px;
+  color: #6e7781;
+}
+
+.settings-view .opt,
+.settings-view .level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  cursor: pointer;
 }
 
 .trace {
@@ -922,7 +994,8 @@ a.id.selected,
 
 .window.layout-rules,
 .window.layout-memories,
-.window.layout-datamap {
+.window.layout-datamap,
+.window.layout-settings {
   grid-template-columns: 1fr;
   grid-template-rows: auto 1fr;
   grid-template-areas:
