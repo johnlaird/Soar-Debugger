@@ -10,7 +10,7 @@ This manual explains how to use the Soar debugger: how it connects to Soar and w
 4. [Running and stepping](#4-running-and-stepping)
 5. [Loading files](#5-loading-files)
 6. [The interaction window, command buttons and trace](#6-the-interaction-window-command-buttons-and-trace)
-7. [Goal stack, working memory and preferences](#7-goal-stack-working-memory-and-preferences)
+7. [State stack, working memory and preferences](#7-state-stack-working-memory-and-preferences)
 8. [Rules](#8-rules)
 9. [Time: the timeline, looking back and breakpoints](#9-time-the-timeline-looking-back-and-breakpoints)
 10. [Stepping back (Soar-Rust)](#10-stepping-back-soar-rust)
@@ -64,9 +64,9 @@ The toolbar is one line across the top. It has:
 - the **decision counter**, a running light and the kernel's name;
 - **Disconnect**.
 
-The **commands bar** holds the run controls (section 4), the **Watch…** level and **Source…** (section 5). In the Run layout it sits between the three middle panes and the decision timeline; in the other layouts it is at the bottom of the window.
+The **commands bar** holds the run controls (section 4) on the left and, on the right, the **Watch…** level, **Source…** (section 5) and your command buttons (section 6). In the Run layout it sits between the three middle panes and the decision timeline; in the other layouts it is at the bottom of the window.
 
-In the Run layout, the left column holds the goal stack; the centre holds the trace, the prompt and your command buttons; the right column holds the working-memory inspector, the preferences and the rule matches; the footer holds the breakpoints and the decision timeline.
+In the Run layout, the left column holds the state stack; the centre holds the trace and the prompt; the right column holds the working-memory inspector, the preferences and the rule matches; the footer holds the breakpoints and the decision timeline.
 
 **Resizing the panes.** Drag the bar between the left column and the centre, or between the centre and the right column, to make the columns wider or narrower; drag the bar above the footer to make the three middle panes taller or shorter. The bars light up blue under the pointer. They also move with the arrow keys once clicked (Shift for bigger steps), and a double-click puts back the default sizes. The sizes are kept for the next session.
 
@@ -78,20 +78,21 @@ In the Run layout, the left column holds the goal stack; the centre holds the tr
 
 Changes apply at once and are saved in the configuration file, `~/.soar-debugger/settings.json` (on Windows, `C:\Users\<you>\.soar-debugger\settings.json`), under `appearance`. **Reset to defaults** goes back to Slate, the system fonts and size 13.
 
-Everything is linked by one selection: clicking an identifier in the trace, the goal stack or the inspector selects it everywhere. Clicking a rule's name anywhere (the trace, the inspector, the preferences, the rule matches, the memories and statistics, the datamap issues) opens that rule in the Rules layout.
+Everything is linked by one selection: clicking an identifier in the trace, the state stack or the inspector selects it everywhere. Clicking a rule's name anywhere (the trace, the inspector, the preferences, the rule matches, the memories and statistics, the datamap issues) opens that rule in the Rules layout.
 
 ## 4. Running and stepping
 
 | Control | What it does |
 | --- | --- |
-| **Step phase** | Runs one phase. |
-| **Step decision** | Runs one decision. |
-| **Run N** | Runs N decisions (type N in the box beside it). |
+| **init-soar** | Reinitializes the agent. |
+| **Phase** | Runs one phase. |
+| **Decision** | Runs one decision. |
 | **Run** | Runs until a breakpoint, a `halt` or **Stop**. |
 | **Stop** | Stops a run. |
+| **Run N** | Runs N decisions (type N in the box beside it). |
 | **Fast Execution** | A switch, green while on. It turns off everything that slows a run: the trace, the decision timeline and its recording, breakpoints and per-stop memory sampling. Runs then go about as fast as Soar does without the debugger. See below. |
 | **Watch…** | Sets Soar's watch level (0 to 5), which decides how much of the trace is shown. The Settings layout sets each part separately (section 6). |
-| **◀ Step back**, **◀◀ Back** | Soar-Rust started from the connect panel only; see section 10. |
+| **◀◀ Back**, **◀ Step back** | In the decision timeline's header, after the phases. Soar-Rust started from the connect panel only; see section 10. |
 
 You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`.
 
@@ -99,7 +100,7 @@ You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`
 
 - Soar traces nothing and sends the debugger no trace events. The trace shows only the agent's own output (`write`), messages, your commands and each run's summary. Watch-level changes are kept and come back when Fast Execution is turned off.
 - Nothing is recorded, so the timeline doesn't grow, and the **record** switch is greyed out. Breakpoints don't stop the agent, and Soar-Rust takes no snapshots during the run, so **Step back** can't return to a decision inside a fast run. It can still go back to decisions before it, and those stay exact.
-- **Stop** still works. After a stop, the goal stack, working memory and statistics show the agent as it is then.
+- **Stop** still works. After a stop, the state stack, working memory and statistics show the agent as it is then.
 
 Turning it off brings back your trace settings and starts recording again from that point. The timeline shows a gap where the fast run was. On a small test agent, 5,000 decisions took about 0.04 s with Fast Execution on, about the same as Soar alone, and about 1 s with it off.
 
@@ -113,7 +114,7 @@ Paths with spaces and Windows paths are handled for you: the debugger passes the
 
 **The prompt.** Commands you type run in the selected agent, and their output joins the trace. Up and Down step through your command history, which is kept between sessions; Ctrl+R searches it. Tab completes command names, rule names and identifiers. A rule (`sp {...`) can be typed over several lines; the prompt waits until the braces close. Commands typed while the agent runs wait until it stops (except `stop-soar`).
 
-**Command buttons.** Below the prompt is a row of buttons that each run Soar commands, like the buttons in the Java debugger. The debugger starts with a few (`init-soar`, the goal stack, `matches`, `stats`). To change them, press **Edit buttons**:
+**Command buttons.** At the right of the commands bar is a row of buttons that each run Soar commands, like the buttons in the Java debugger. The debugger starts with a few (the state stack, `matches`, `stats`). To change them, press **Edit buttons**:
 
 - edit a button's **label** and its **command**; a command can hold several lines, and each line runs in turn;
 - press **×** to remove a button;
@@ -124,9 +125,9 @@ The buttons are kept between sessions.
 
 **The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing (in Settings), or fold any line by hand. What the trace shows is set in the **Settings** layout. Its **Watch** section shows the agent's watch settings (decisions, phases, firings, working-memory changes, preferences) and the watch level they amount to. They are set by the `watch` command: typing `watch 3` at the prompt ticks decisions, phases and firings there, and ticking a box there runs the matching `trace` command (such as `trace -p`) in the agent. Soar starts at watch 1, so by default the trace shows decisions and the commands you type. Watch settings change what is shown, not what is recorded. **Also show** turns the lines that watch does not govern (print output, messages, commands) on or off, and **Fold** folds the trace by substate, decision, phase or rule firing. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name opens it in the Rules layout. A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
 
-## 7. Goal stack, working memory and preferences
+## 7. State stack, working memory and preferences
 
-**Goal stack.** One row per state: its impasse, its selected operator and the decision where it started. Selecting a state roots the inspector there; selecting an operator shows its preferences.
+**State stack.** One row per state, marked `S:`, with its impasse and its selected operator (`O:`). Hovering over `S:` shows the decision where the state started; clicking it shows that line in the trace. Selecting a state roots the inspector there; selecting an operator shows its preferences.
 
 **Working-memory inspector.** Working memory as a tree you expand in place, or as a graph around the selected identifier. WMEs added in the last decision are marked green; removed ones are struck through in red. Each WME shows its support (o- or i-) and the rule that made it. You can pin identifiers (such as the input link) so they stay in view, filter by attribute, and search with a pattern such as `(<s> ^desired.object <o>)`.
 
@@ -151,13 +152,13 @@ The **Rules** layout answers "why didn't this rule fire?".
 
 **Recording.** While the **record** switch is on (it is on by default), the core records each decision's working-memory changes, operators and firings in a history on disk. Nothing is recorded during Fast Execution (section 4).
 
-**The timeline** in the footer has one column per decision, with lanes for each level of the goal stack (operators, impasses as markers, substates as bars), marks for breakpoint hits, output and errors, and a density lane showing where the agent works hardest.
+**The timeline** in the footer has one column per decision, with lanes for each level of the state stack (operators, impasses as markers, substates as bars), marks for breakpoint hits, output and errors, and a density lane showing where the agent works hardest.
 
-**The timeline's header** has, from left: **Phase**, the phase strip (below); the range of decisions shown; **Display**, how many decisions to show (the last 50 to 5,000) and **marks per decision**; and the **record** switch. The row of decision numbers above the lanes is labelled **decision**.
+**The timeline's header** has, from left: the phase strip (below); **◀◀ Back** and **◀ Step back** (Soar-Rust only); **Display**, how many decisions to show (the last 50 to 5,000) and **marks per decision**; and the **record** switch. The row of decision numbers above the lanes is labelled **decision**.
 
-**The phase strip** shows the five phases of Soar's decision cycle (Input, Propose, Decide, Apply, Output) and marks with ▶ the phase the agent will run next. Propose and Apply are the elaboration phases, where rules fire in waves until quiescence. A run by decisions stops before Apply (Soar's default stop phase); **Step phase** moves the mark one phase on. Hover over a phase for what happens in it.
+**The phase strip** shows the five phases of Soar's decision cycle (Input, Propose, Decide, Apply, Output) joined by arrows, with a loop from Output back to Input, and marks with ▶ the phase the agent will run next. Propose and Apply are the elaboration phases, where rules fire in waves until quiescence. A run by decisions stops before Apply (Soar's default stop phase); **Phase** moves the mark one phase on. Hover over a phase for what happens in it.
 
-**Looking back.** Click an earlier decision on the timeline. Every view (trace, goal stack, inspector) shows the agent as it was then, rebuilt from the history; a bar says which decision you are looking at, with buttons to move between decisions and to return to now. With CSoar, **Re-run to here (init-soar)** runs the agent again from the start to that decision.
+**Looking back.** Click an earlier decision on the timeline. Every view (trace, state stack, inspector) shows the agent as it was then, rebuilt from the history; a bar says which decision you are looking at, with buttons to move between decisions and to return to now. With CSoar, **Re-run to here (init-soar)** runs the agent again from the start to that decision.
 
 **Breakpoints.** In the breakpoints panel, **+ Add** stops the agent on: a decision number, an operator being selected, a rule firing, a WME pattern appearing or disappearing, an impasse, output, input, or an operator repeating. Breakpoints are kept between sessions.
 

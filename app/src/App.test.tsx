@@ -460,7 +460,7 @@ describe("App", () => {
 
   it("steps a decision and updates the counter", async () => {
     await attached();
-    fireEvent.click(screen.getByText("Step decision"));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await waitFor(() => expect(screen.getByText("Decision 1")).toBeTruthy());
     expect((await screen.findAllByText("O1")).length).toBeGreaterThan(0);
   });
@@ -562,11 +562,11 @@ describe("App", () => {
   it("puts the run commands in a bar above the timeline, in every layout", async () => {
     await attached();
     const bar = screen.getByRole("toolbar", { name: "Commands" });
-    for (const name of ["Step phase", "Step decision", "Run", "Stop", "Fast Execution", "Source…"])
+    for (const name of ["init-soar", "Phase", "Decision", "Run", "Stop", "Fast Execution", "Source…", "Edit buttons"])
       expect(within(bar).getByRole("button", { name })).toBeTruthy();
     expect(within(bar).getByRole("combobox", { name: "Watch level" })).toBeTruthy();
     const top = document.querySelector("header.toolbar") as HTMLElement;
-    expect(within(top).queryByRole("button", { name: "Step phase" })).toBeNull();
+    expect(within(top).queryByRole("button", { name: "Phase" })).toBeNull();
     expect(within(top).getByText(/Decision/)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Rules" }));
     expect(screen.getByRole("toolbar", { name: "Commands" })).toBe(bar);
@@ -584,24 +584,24 @@ describe("App", () => {
 
   it("shows the goal stack and working memory with change marks, and no task panel", async () => {
     const core = await attached();
-    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    const stack = await screen.findByRole("region", { name: "State stack" });
     await waitFor(() => expect(stack.textContent).toContain("S1"));
     expect(screen.queryByRole("region", { name: "Task panel" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await waitFor(() => expect(stack.textContent).toContain("O1 (wait)"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
     await waitFor(() => expect(inspector.querySelector(".wme.added")?.textContent).toContain("^operator"));
     // Support of the root's WMEs, from soar/wmeSupport.
     await waitFor(() => expect(inspector.querySelector(".support-o")).not.toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await waitFor(() => expect(inspector.querySelector(".wme.removed")?.textContent).toContain("O1"));
     expect(core.requests.some((r) => r.command === "soar/state")).toBe(true);
   });
 
   it("links the selection: an operator opens its preferences; a pattern finds WMEs", async () => {
     await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
-    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
+    const stack = await screen.findByRole("region", { name: "State stack" });
     await waitFor(() => expect(stack.textContent).toContain("O1"));
     fireEvent.click(within(stack).getByText("O1"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
@@ -648,8 +648,8 @@ describe("App", () => {
 
   it("opens a rule from the preferences with its bindings and history", async () => {
     await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
-    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
+    const stack = await screen.findByRole("region", { name: "State stack" });
     await waitFor(() => expect(stack.textContent).toContain("O1"));
     fireEvent.click(within(stack).getByText("O1"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
@@ -676,11 +676,11 @@ describe("App", () => {
 
   it("shows the timeline, looks back at an earlier decision and adds a breakpoint", async () => {
     const core = await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 1");
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 2");
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 3");
     const timeline = screen.getByRole("region", { name: "Decision timeline" });
     await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(3));
@@ -742,7 +742,7 @@ describe("App", () => {
     render(<App transport={core} />);
     fireEvent.click(await screen.findByRole("button", { name: "Start Soar-Rust" }));
     await screen.findByText(/embedded/);
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 1");
     fireEvent.click(screen.getByRole("button", { name: "Checkpoint…" }));
     await screen.findByText(/Saved a checkpoint at decision 1/);
@@ -777,7 +777,7 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Re-run to here (init-soar)" })).toBeNull();
 
     for (const d of [1, 2, 3]) {
-      fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+      fireEvent.click(screen.getByRole("button", { name: "Decision" }));
       await screen.findByText(`Decision ${d}`);
     }
     fireEvent.click(screen.getByRole("button", { name: "◀ Step back" }));
@@ -798,7 +798,7 @@ describe("App", () => {
 
   it("shows memories, RL values and statistics, and saves a run summary", async () => {
     const core = await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 1");
     const timeline = screen.getByRole("region", { name: "Decision timeline" });
     await waitFor(() => expect(timeline.querySelector(".memory-mark")).not.toBeNull());

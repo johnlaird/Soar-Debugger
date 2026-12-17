@@ -51,8 +51,8 @@ export function GoalStack({
   onLocate: (traceIndex: number) => void;
 }) {
   return (
-    <section className="panel goal-stack" aria-label="Goal stack">
-      <h2>Goal stack</h2>
+    <section className="panel goal-stack" aria-label="State stack">
+      <h2>State stack</h2>
       {!index ? (
         <p className="muted">Stopped agents show their states here.</p>
       ) : (
@@ -63,18 +63,19 @@ export function GoalStack({
               className={selection.id === s.id ? "current" : undefined}
               style={{ paddingLeft: (s.depth - 1) * 12 }}
             >
+              <a
+                className="state-tag"
+                title={
+                  s.startDecision !== undefined
+                    ? `Started at decision ${s.startDecision}: click to show it in the trace`
+                    : undefined
+                }
+                onClick={() => s.traceIndex !== undefined && onLocate(s.traceIndex)}
+              >
+                S:
+              </a>{" "}
               <IdLink id={s.id} selected={selection.id} onSelect={onSelect} />
               {s.impasse && <span className="impasse"> {s.impasse}</span>}
-              {s.startDecision !== undefined && (
-                <a
-                  className="decision-link"
-                  title="Show where the state started in the trace"
-                  onClick={() => s.traceIndex !== undefined && onLocate(s.traceIndex)}
-                >
-                  {" "}
-                  @{s.startDecision}
-                </a>
-              )}
               {s.operator && (
                 <div className="operator" style={{ paddingLeft: 12 }}>
                   O:{" "}
@@ -319,12 +320,23 @@ function WorkingMemory({
           <div key={p} className="pinned">
             <div className="pin-head">
               Pinned <IdLink id={p} selected={selection.id} onSelect={onSelect} />
-              <button type="button" aria-label={`Unpin ${p}`} onClick={() => setPins((ps) => ps.filter((x) => x !== p))}>
+              <button
+                type="button"
+                aria-label={`Unpin ${p}`}
+                onClick={() => setPins((ps) => ps.filter((x) => x !== p))}
+              >
                 ×
               </button>
             </div>
             {index.has(p) ? (
-              <WmTree index={index} root={p} filter={filter} hitTags={hitTags} selected={selection.id} onSelect={onSelect} />
+              <WmTree
+                index={index}
+                root={p}
+                filter={filter}
+                hitTags={hitTags}
+                selected={selection.id}
+                onSelect={onSelect}
+              />
             ) : (
               <p className="muted">Not in working memory now.</p>
             )}
@@ -392,8 +404,14 @@ function WmChildren({
   const f = filter.trim().replace(/^\^/, "");
   const keep = (w: Wme) => !f || w.attr.includes(f);
   const rows: { w: Wme; removed: boolean }[] = [
-    ...index.children(id).filter(keep).map((w) => ({ w, removed: false })),
-    ...index.removed(id).filter(keep).map((w) => ({ w, removed: true })),
+    ...index
+      .children(id)
+      .filter(keep)
+      .map((w) => ({ w, removed: false })),
+    ...index
+      .removed(id)
+      .filter(keep)
+      .map((w) => ({ w, removed: true })),
   ];
   return (
     <>
@@ -414,7 +432,12 @@ function WmChildren({
         return (
           <li key={key} className={cls} role="treeitem" aria-expanded={expandable && !cycle ? isOpen : undefined}>
             {expandable && !cycle ? (
-              <button type="button" className="fold" onClick={() => toggle(key)} aria-label={isOpen ? "Collapse" : "Expand"}>
+              <button
+                type="button"
+                className="fold"
+                onClick={() => toggle(key)}
+                aria-label={isOpen ? "Collapse" : "Expand"}
+              >
                 {isOpen ? "▾" : "▸"}
               </button>
             ) : (
@@ -583,7 +606,10 @@ function Preferences({
           " · no operator selected"
         )}
         {index.view.stack.find((s) => s.depth === (goal?.depth ?? 0) + 1)?.impasse && (
-          <span className="impasse"> · {index.view.stack.find((s) => s.depth === (goal?.depth ?? 0) + 1)!.impasse}</span>
+          <span className="impasse">
+            {" "}
+            · {index.view.stack.find((s) => s.depth === (goal?.depth ?? 0) + 1)!.impasse}
+          </span>
         )}
       </p>
       {pastView && (

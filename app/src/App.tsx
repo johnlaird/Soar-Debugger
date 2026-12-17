@@ -8,13 +8,7 @@ import { Prompt } from "./Prompt";
 import { EXTRA_DEFAULT, FOLD_DEFAULT, type FoldFlags, TraceView } from "./TraceView";
 import { SettingsView } from "./SettingsView";
 import { Splitter, usePaneSizes } from "./Splitter";
-import {
-  CoreClient,
-  type CompletionTarget,
-  type DapEvent,
-  type ThreadInfo,
-  type Transport,
-} from "./protocol";
+import { CoreClient, type CompletionTarget, type DapEvent, type ThreadInfo, type Transport } from "./protocol";
 import { isStopCommand } from "./soarText";
 import { DatamapView } from "./DatamapView";
 import { MemoriesView } from "./MemoriesView";
@@ -268,9 +262,7 @@ export function App({ transport }: { transport: Transport }) {
       setCurrent(r.soar.checkpoint?.threadId ?? r.soar.threads[0]?.id ?? null);
       const cp = r.soar.checkpoint;
       if (cp) {
-        setNotice(
-          [`Restored the checkpoint at decision ${cp.decision}.`, ...cp.warnings].join(" "),
-        );
+        setNotice([`Restored the checkpoint at decision ${cp.decision}.`, ...cp.warnings].join(" "));
       }
       setDecisions({});
       bump();
@@ -482,31 +474,30 @@ export function App({ transport }: { transport: Transport }) {
       {/* The commands: between the middle panes and the decision timeline. */}
       <div className="command-bar" role="toolbar" aria-label="Commands">
         <div className="run-controls" role="group" aria-label="Run controls">
-          {canStepBack && (
-            <>
-              <button
-                type="button"
-                disabled={running || !decision}
-                onClick={() => void run("reverseContinue")}
-                title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
-              >
-                ◀◀ Back
-              </button>
-              <button
-                type="button"
-                disabled={running || !decision}
-                onClick={() => void run("stepBack")}
-                title="Put the agent back one decision; running on continues from there"
-              >
-                ◀ Step back
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => runCommand("init-soar")}
+            title="init-soar: reinitialize the agent"
+          >
+            init-soar
+          </button>
           <button type="button" disabled={running} onClick={() => void run("stepIn")} title="Run one phase">
-            Step phase
+            Phase
           </button>
           <button type="button" disabled={running} onClick={() => void run("next")} title="Run one decision">
-            Step decision
+            Decision
+          </button>
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => void run("continue")}
+            title="Run until a breakpoint, a halt or Stop"
+          >
+            Run
+          </button>
+          <button type="button" disabled={!running} onClick={() => void run("pause")}>
+            Stop
           </button>
           <span className="run-n">
             <button
@@ -523,12 +514,6 @@ export function App({ transport }: { transport: Transport }) {
               onChange={(e) => setRunCount(e.target.value)}
             />
           </span>
-          <button type="button" disabled={running} onClick={() => void run("continue")}>
-            Run
-          </button>
-          <button type="button" disabled={!running} onClick={() => void run("pause")}>
-            Stop
-          </button>
           <button
             type="button"
             className="fast-toggle"
@@ -542,6 +527,8 @@ export function App({ transport }: { transport: Transport }) {
           >
             Fast Execution
           </button>
+        </div>
+        <div className="command-bar-end">
           <select
             aria-label="Watch level"
             defaultValue=""
@@ -558,18 +545,19 @@ export function App({ transport }: { transport: Transport }) {
             <option value="4">4 WMEs</option>
             <option value="5">5 preferences</option>
           </select>
+          <button
+            type="button"
+            title="Choose a Soar file and source it into this agent"
+            onClick={() =>
+              void pickPath("soar-file", "Choose a Soar file to source").then((path) => {
+                if (path) runCommand(sourceCommand(path));
+              })
+            }
+          >
+            Source…
+          </button>
+          {current !== null && agent && <CommandButtons onRun={runCommand} />}
         </div>
-        <button
-          type="button"
-          title="Choose a Soar file and source it into this agent"
-          onClick={() =>
-            void pickPath("soar-file", "Choose a Soar file to source").then((path) => {
-              if (path) runCommand(sourceCommand(path));
-            })
-          }
-        >
-          Source…
-        </button>
       </div>
 
       <aside className="left" hidden={layout !== "debug"}>
@@ -591,10 +579,7 @@ export function App({ transport }: { transport: Transport }) {
             <button type="button" disabled={viewing <= 0} onClick={() => setViewing(viewing - 1)}>
               ◀ 1
             </button>
-            <button
-              type="button"
-              onClick={() => setViewing(viewing + 1 >= (decision ?? 0) ? null : viewing + 1)}
-            >
+            <button type="button" onClick={() => setViewing(viewing + 1 >= (decision ?? 0) ? null : viewing + 1)}>
               1 ▶
             </button>
             <button type="button" className="primary" onClick={() => setViewing(null)}>
@@ -637,14 +622,7 @@ export function App({ transport }: { transport: Transport }) {
               extras={traceExtras}
               foldFlags={traceFold}
             />
-            <Prompt
-              agent={agent.name}
-              running={running}
-              queued={queued}
-              onSubmit={runCommand}
-              complete={complete}
-            />
-            <CommandButtons onRun={runCommand} />
+            <Prompt agent={agent.name} running={running} queued={queued} onSubmit={runCommand} complete={complete} />
           </>
         ) : (
           <p className="muted panel">The kernel has no agents. Create one with +.</p>
@@ -678,6 +656,28 @@ export function App({ transport }: { transport: Transport }) {
         {current !== null && (
           <>
             <Timeline
+              stepBack={
+                canStepBack ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={running || !decision}
+                      onClick={() => void run("reverseContinue")}
+                      title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
+                    >
+                      ◀◀ Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={running || !decision}
+                      onClick={() => void run("stepBack")}
+                      title="Put the agent back one decision; running on continues from there"
+                    >
+                      ◀ Step back
+                    </button>
+                  </>
+                ) : undefined
+              }
               key={current}
               client={client}
               threadId={current}
