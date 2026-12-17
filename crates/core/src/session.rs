@@ -1060,6 +1060,11 @@ impl Session {
         }
         self.journal(agent, command, &*adapter);
         let result = adapter.execute(agent, command);
+        // Read the user's settings now, before loading a datamap (below)
+        // makes the kernel trace more than the user asked for.
+        if touches_trace {
+            let _ = self.shared.read_trace_settings(agent);
+        }
         if first == "source"
             && let Ok(out) = &result
             && !out.is_error
@@ -1075,9 +1080,6 @@ impl Session {
                 // The datamap of the Visual Soar project the file is in.
                 self.auto_load_datamap(&file);
             }
-        }
-        if touches_trace {
-            let _ = self.shared.read_trace_settings(agent);
         }
         if history::resets_agent(command) {
             {
@@ -1883,6 +1885,35 @@ mod tests {
         let t = h.ok("soar/trace", json!({"threadId": 1}));
         assert_eq!(t["userTrace"]["phases"], false);
         assert_eq!(t["userTrace"]["decisions"], true);
+    }
+
+    #[test]
+    fn loading_a_datamap_keeps_the_users_watch_level() {
+        let rules = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/agents/datamap/counter/rules.soar"
+        );
+        for launch_source in [true, false] {
+            let mut h = Harness::empty();
+            if launch_source {
+                h.ok("launch", json!({"kernel": "soar-rust", "source": rules}));
+            } else {
+                h.ok("launch", json!({"kernel": "soar-rust"}));
+                h.ok(
+                    "evaluate",
+                    json!({"expression": format!("source {{{rules}}}"), "context": "repl"}),
+                );
+            }
+            assert_eq!(h.ok("soar/datamap", json!({}))["loaded"], true);
+            // The kernel traces preferences for the datamap, but the
+            // user's own level stays Soar's default, watch 1.
+            let t = h.ok("soar/trace", json!({}));
+            let user = &t["userTrace"];
+            assert_eq!(user["decisions"], true, "{t}");
+            assert_eq!(user["phases"], false, "{t}");
+            assert_eq!(user["wmes"], false, "{t}");
+            assert_eq!(user["preferences"], false, "{t}");
+        }
     }
 
     #[test]
