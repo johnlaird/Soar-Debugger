@@ -25,6 +25,18 @@ function fakeCore(): FakeCore {
   let breakpoints: Record<string, unknown>[] = [];
   let listener: ((e: DapEvent) => void) | undefined;
   const records: TraceRow[] = [];
+  // Watch level 1, Soar's default; `watch N` and `trace -p [remove]` change it.
+  const watch = {
+    decisions: true,
+    phases: false,
+    defaultRules: false,
+    userRules: false,
+    chunks: false,
+    justifications: false,
+    templates: false,
+    wmes: false,
+    preferences: false,
+  };
   const push = (kind: TraceRow["kind"], text: string, parent?: number) => {
     const index = records.length;
     records.push({ index, kind, text, decision: decisions, depth: 1, level: parent === undefined ? 0 : 1, parent });
@@ -96,6 +108,24 @@ function fakeCore(): FakeCore {
           if (args.context === "repl") {
             const c = push("command", expression);
             push("output", `fake: ${expression}`, c);
+            const level = /^watch (\d)$/.exec(expression);
+            if (level) {
+              const n = Number(level[1]);
+              const firings = n >= 3;
+              Object.assign(watch, {
+                decisions: n >= 1,
+                phases: n >= 2,
+                defaultRules: firings,
+                userRules: firings,
+                chunks: firings,
+                justifications: firings,
+                templates: firings,
+                wmes: n >= 4,
+                preferences: n >= 5,
+              });
+            }
+            const phases = /^trace -p( remove)?$/.exec(expression);
+            if (phases) watch.phases = !phases[1];
           }
           return [ok({ result: `fake: ${expression}`, soar: { isError: false } })];
         }
@@ -131,6 +161,7 @@ function fakeCore(): FakeCore {
               decision: decisions,
               start,
               rows: rows.slice(start, start + count),
+              userTrace: { ...watch },
             }),
           ];
         }
@@ -429,7 +460,7 @@ describe("App", () => {
 
   it("steps a decision and updates the counter", async () => {
     await attached();
-    fireEvent.click(screen.getByText("Step decision"));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await waitFor(() => expect(screen.getByText("Decision 1")).toBeTruthy());
     expect((await screen.findAllByText("O1")).length).toBeGreaterThan(0);
   });
@@ -485,6 +516,62 @@ describe("App", () => {
     expect((last?.arguments as { view: ViewSpec }).view.fold.toggled).toEqual([0]);
   });
 
+  it("sets what the trace shows in the Settings layout, through the watch command", async () => {
+    const core = await attached();
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    const box = (section: string, name: string) =>
+      within(screen.getByRole("region", { name: section })).getByLabelText(name) as HTMLInputElement;
+    // Soar's default, watch 1: decisions, plus the commands typed.
+    await waitFor(() => expect(box("Watch", "Decisions").checked).toBe(true));
+    expect(box("Watch", "Phases").checked).toBe(false);
+    expect(box("Watch", "Firings").checked).toBe(false);
+    expect(box("Also show", "Commands").checked).toBe(true);
+    fireEvent.click(box("Watch", "Phases"));
+    await waitFor(() => expect(evaluated(core)).toEqual(["trace -p"]));
+    await waitFor(() => expect(box("Watch", "Phases").checked).toBe(true));
+    expect((within(screen.getByRole("region", { name: "Watch" })).getByLabelText("Watch level") as HTMLSelectElement).value).toBe("2");
+    fireEvent.change(within(screen.getByRole("region", { name: "Watch" })).getByLabelText("Watch level"), { target: { value: "3" } });
+    await waitFor(() => expect(box("Watch", "Firings").checked).toBe(true));
+    fireEvent.click(box("Fold", "Substates"));
+    // The trace follows: firings shown, WM changes not, substates folded.
+    fireEvent.click(screen.getByRole("tab", { name: "Run" }));
+    await waitFor(() => {
+      const last = core.requests.filter((r) => r.command === "soar/trace" && (r.arguments as { view?: ViewSpec } | undefined)?.view).at(-1);
+      const view = (last?.arguments as { view: ViewSpec }).view;
+      expect(view.kinds).toContain("firing");
+      expect(view.kinds).not.toContain("wmeAdd");
+      expect(view.fold.substates).toBe(true);
+    });
+    // The Run layout has no watch switches of its own.
+    expect(screen.queryByRole("region", { name: "Watch" })).toBeNull();
+  });
+
+  it("resizes the Run layout's panes with the bars between them", async () => {
+    await attached();
+    const left = screen.getByRole("separator", { name: "Resize the left pane" });
+    fireEvent.keyDown(left, { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByRole("separator", { name: "Resize the timeline pane" }), { key: "ArrowUp", shiftKey: true });
+    expect(JSON.parse(localStorage.getItem("soar-debugger.paneSizes")!)).toEqual({ left: 250, right: 380, bottom: 300 });
+    const window = document.querySelector(".window") as HTMLElement;
+    expect(window.style.getPropertyValue("--left-w")).toBe("250px");
+    fireEvent.doubleClick(left);
+    expect(window.style.getPropertyValue("--left-w")).toBe("240px");
+    expect(localStorage.getItem("soar-debugger.paneSizes")).toBeNull();
+  });
+
+  it("puts the run commands in a bar above the timeline, in every layout", async () => {
+    await attached();
+    const bar = screen.getByRole("toolbar", { name: "Commands" });
+    for (const name of ["init-soar", "Phase", "Decision", "Run", "Stop", "Fast Execution", "Source…", "Edit buttons"])
+      expect(within(bar).getByRole("button", { name })).toBeTruthy();
+    expect(within(bar).getByRole("combobox", { name: "Watch level" })).toBeTruthy();
+    const top = document.querySelector("header.toolbar") as HTMLElement;
+    expect(within(top).queryByRole("button", { name: "Phase" })).toBeNull();
+    expect(within(top).getByText(/Decision/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Rules" }));
+    expect(screen.getByRole("toolbar", { name: "Commands" })).toBe(bar);
+  });
+
   it("searches the trace", async () => {
     await attached();
     type("print s1");
@@ -497,24 +584,24 @@ describe("App", () => {
 
   it("shows the goal stack and working memory with change marks, and no task panel", async () => {
     const core = await attached();
-    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    const stack = await screen.findByRole("region", { name: "State stack" });
     await waitFor(() => expect(stack.textContent).toContain("S1"));
     expect(screen.queryByRole("region", { name: "Task panel" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await waitFor(() => expect(stack.textContent).toContain("O1 (wait)"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
     await waitFor(() => expect(inspector.querySelector(".wme.added")?.textContent).toContain("^operator"));
     // Support of the root's WMEs, from soar/wmeSupport.
     await waitFor(() => expect(inspector.querySelector(".support-o")).not.toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await waitFor(() => expect(inspector.querySelector(".wme.removed")?.textContent).toContain("O1"));
     expect(core.requests.some((r) => r.command === "soar/state")).toBe(true);
   });
 
   it("links the selection: an operator opens its preferences; a pattern finds WMEs", async () => {
     await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
-    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
+    const stack = await screen.findByRole("region", { name: "State stack" });
     await waitFor(() => expect(stack.textContent).toContain("O1"));
     fireEvent.click(within(stack).getByText("O1"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
@@ -561,8 +648,8 @@ describe("App", () => {
 
   it("opens a rule from the preferences with its bindings and history", async () => {
     await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
-    const stack = await screen.findByRole("region", { name: "Goal stack" });
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
+    const stack = await screen.findByRole("region", { name: "State stack" });
     await waitFor(() => expect(stack.textContent).toContain("O1"));
     fireEvent.click(within(stack).getByText("O1"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
@@ -589,11 +676,11 @@ describe("App", () => {
 
   it("shows the timeline, looks back at an earlier decision and adds a breakpoint", async () => {
     const core = await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 1");
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 2");
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 3");
     const timeline = screen.getByRole("region", { name: "Decision timeline" });
     await waitFor(() => expect(timeline.querySelectorAll(".bar-op").length).toBe(3));
@@ -655,7 +742,7 @@ describe("App", () => {
     render(<App transport={core} />);
     fireEvent.click(await screen.findByRole("button", { name: "Start Soar-Rust" }));
     await screen.findByText(/embedded/);
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 1");
     fireEvent.click(screen.getByRole("button", { name: "Checkpoint…" }));
     await screen.findByText(/Saved a checkpoint at decision 1/);
@@ -690,7 +777,7 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "Re-run to here (init-soar)" })).toBeNull();
 
     for (const d of [1, 2, 3]) {
-      fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+      fireEvent.click(screen.getByRole("button", { name: "Decision" }));
       await screen.findByText(`Decision ${d}`);
     }
     fireEvent.click(screen.getByRole("button", { name: "◀ Step back" }));
@@ -711,7 +798,7 @@ describe("App", () => {
 
   it("shows memories, RL values and statistics, and saves a run summary", async () => {
     const core = await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Step decision" }));
+    fireEvent.click(screen.getByRole("button", { name: "Decision" }));
     await screen.findByText("Decision 1");
     const timeline = screen.getByRole("region", { name: "Decision timeline" });
     await waitFor(() => expect(timeline.querySelector(".memory-mark")).not.toBeNull());
@@ -804,8 +891,10 @@ describe("App", () => {
 
   it("changes and saves the background, fonts and font size", async () => {
     await attached();
-    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
-    const menu = screen.getByRole("dialog", { name: "Appearance" });
+    // Appearance is in the Settings layout, not the toolbar.
+    expect(screen.queryByRole("button", { name: "Appearance" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    const menu = screen.getByRole("region", { name: "Appearance" });
     fireEvent.click(within(menu).getByRole("button", { name: "Light rust" }));
     fireEvent.change(within(menu).getByLabelText("Font size"), { target: { value: "16" } });
     const root = document.documentElement.style;

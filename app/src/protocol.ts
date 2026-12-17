@@ -168,6 +168,21 @@ export interface TraceWindow {
   decision: number;
   start: number;
   rows: TraceRow[];
+  /** The user's own watch (trace) settings, when the core knows them. */
+  userTrace?: WatchSettings | null;
+}
+
+/** The watch settings the debugger tracks (Soar's `trace` flags). */
+export interface WatchSettings {
+  decisions: boolean;
+  phases: boolean;
+  defaultRules: boolean;
+  userRules: boolean;
+  chunks: boolean;
+  justifications: boolean;
+  templates: boolean;
+  wmes: boolean;
+  preferences: boolean;
 }
 
 export type SearchBy = "text" | "rule" | "operator" | "identifier";

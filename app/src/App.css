@@ -38,11 +38,12 @@ button:disabled {
 
 .window {
   display: grid;
-  grid-template-columns: 240px 1fr 380px;
-  grid-template-rows: auto 1fr 250px;
+  grid-template-columns: var(--left-w, 240px) minmax(0, 1fr) var(--right-w, 380px);
+  grid-template-rows: auto minmax(0, 1fr) auto var(--bottom-h, 250px);
   grid-template-areas:
     "toolbar toolbar toolbar"
     "left center right"
+    "commands commands commands"
     "timeline timeline timeline";
   height: 100vh;
   gap: 1px;
@@ -104,11 +105,56 @@ button:disabled {
   width: 110px;
 }
 
+.command-bar-end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.command-bar .command-buttons {
+  background: none;
+  border: none;
+  padding: 0 0 0 8px;
+  border-left: 1px solid #d0d7de;
+}
+
+.step-back {
+  display: inline-flex;
+  gap: 4px;
+}
+
+/* The prompt's input: a white field with a clear edge. */
+.prompt .editor {
+  background: #fff;
+  border: 1px solid #afb8c1;
+  border-radius: 4px;
+  padding: 2px 6px;
+  box-shadow: inset 0 1px 2px rgb(31 35 40 / 0.08);
+}
+
+.prompt .editor:focus-within {
+  border-color: #0969da;
+  box-shadow: 0 0 0 3px rgb(9 105 218 / 0.15);
+}
+
+/* The commands bar: run controls and Source…, above the decision timeline
+   (and at the foot of the other layouts). */
+.command-bar {
+  grid-area: commands;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 10px;
+}
+
 .run-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  margin-left: 8px;
 }
 
 .run-n {
@@ -153,6 +199,51 @@ button:disabled {
 
 .left {
   grid-area: left;
+}
+
+/* Bars between the Run layout's panes, in the gaps between grid cells. */
+.window > .splitter {
+  z-index: 5;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  touch-action: none;
+}
+
+.window > .splitter:hover,
+.window > .splitter:focus-visible,
+.window > .splitter:active {
+  background: rgba(84, 174, 255, 0.45);
+  outline: none;
+}
+
+.splitter-left,
+.splitter-right {
+  grid-row: 2;
+  width: 8px;
+  cursor: col-resize;
+}
+
+.splitter-left {
+  grid-column: 1;
+  justify-self: end;
+  margin-right: calc(-4px - var(--gap-half, 3px));
+}
+
+.splitter-right {
+  grid-column: 3;
+  justify-self: start;
+  margin-left: calc(-4px - var(--gap-half, 3px));
+}
+
+.splitter-bottom {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  align-self: end;
+  height: 8px;
+  margin-bottom: calc(-4px - var(--gap-half, 3px));
+  cursor: row-resize;
 }
 
 .right {
@@ -237,6 +328,35 @@ button:disabled {
 .hits {
   color: #57606a;
   font-variant-numeric: tabular-nums;
+}
+
+.settings-view {
+  flex: 1;
+  background: #fff;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  overflow: auto;
+}
+
+.settings-view .panel {
+  width: 260px;
+}
+
+.settings-view .hint {
+  margin: 0 0 6px;
+  color: #6e7781;
+}
+
+.settings-view .opt,
+.settings-view .level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  cursor: pointer;
 }
 
 .trace {
@@ -922,12 +1042,14 @@ a.id.selected,
 
 .window.layout-rules,
 .window.layout-memories,
-.window.layout-datamap {
+.window.layout-datamap,
+.window.layout-settings {
   grid-template-columns: 1fr;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "toolbar"
-    "rules";
+    "rules"
+    "commands";
 }
 
 .layout-switch {
@@ -1773,7 +1895,8 @@ button.link.current {
   box-shadow: inset 1px 0 0 #fff;
 }
 
-.toolbar {
+.toolbar,
+.command-bar {
   background: linear-gradient(#ffffff, var(--chrome));
   box-shadow:
     inset 0 1px 0 #fff,
@@ -1974,14 +2097,53 @@ textarea:focus-visible {
 /* Where the agent is in its decision cycle (timeline header). */
 .phase-strip {
   display: inline-flex;
+  align-items: center;
   list-style: none;
-  margin: 0;
+  margin: 0 0 10px;
   padding: 0;
-  gap: 2px;
+  gap: 14px;
   font-size: 12px;
+  position: relative;
+}
+
+/* Arrows from each phase to the next. */
+.phase-strip li + li::before {
+  content: "→";
+  position: absolute;
+  left: -15px;
+  width: 14px;
+  text-align: center;
+  color: #8c959f;
+  font-weight: normal;
+}
+
+/* The loop from Output back to Input: a line under the phases, with an
+   arrowhead pointing up into Input. */
+.phase-strip::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: 100%;
+  height: 8px;
+  border: 1.5px solid #8c959f;
+  border-top: none;
+  border-radius: 0 0 6px 6px;
+}
+
+.phase-strip::before {
+  content: "";
+  position: absolute;
+  left: 13.75px;
+  top: 100%;
+  border: 5px solid transparent;
+  border-bottom: 7px solid #8c959f;
+  border-top: none;
+  transform: translateY(1px);
 }
 
 .phase-strip li {
+  position: relative;
   padding: 1px 7px;
   border: 1px solid #d0d7de;
   border-radius: 10px;
@@ -2117,4 +2279,18 @@ textarea:focus-visible {
 .tested-value {
   font-weight: 600;
   text-decoration: underline dotted;
+}
+
+/* Appearance as a Settings section. */
+.appearance-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.appearance-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #57606a;
 }

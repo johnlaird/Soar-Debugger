@@ -8,7 +8,6 @@ export interface CommandButton {
 }
 
 const DEFAULTS: CommandButton[] = [
-  { label: "init-soar", command: "init-soar" },
   { label: "Goal stack", command: "print --stack" },
   { label: "Matches", command: "matches" },
   { label: "Stats", command: "stats" },
@@ -24,7 +23,7 @@ function load(): CommandButton[] {
 }
 
 /**
- * A row of buttons below the prompt, each running Soar commands (one per
+ * A row of buttons in the commands bar, each running Soar commands (one per
  * line), like the Java debugger's command buttons. The user adds, edits and
  * removes them; they are kept between sessions.
  */

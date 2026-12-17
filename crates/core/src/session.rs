@@ -654,6 +654,9 @@ impl Session {
                     "decision": thread.trace.current_decision(),
                     "start": start,
                     "rows": window,
+                    // The user's own watch settings, which the trace's
+                    // watch pane shows and changes.
+                    "userTrace": thread.user_trace,
                 }))
             }
             "soar/traceLocate" => {
@@ -1857,6 +1860,29 @@ mod tests {
         let r = response(&out[0]);
         assert!(r.success);
         assert_eq!(r.body["soar"]["threads"][0]["name"], "soar1");
+    }
+
+    #[test]
+    fn trace_window_reports_the_users_watch_settings() {
+        let mut h = Harness::new();
+        let t = h.ok("soar/trace", json!({"threadId": 1}));
+        assert_eq!(t["userTrace"]["decisions"], true);
+        assert_eq!(t["userTrace"]["phases"], false);
+        h.ok(
+            "evaluate",
+            json!({"expression": "watch 3", "context": "repl"}),
+        );
+        let t = h.ok("soar/trace", json!({"threadId": 1}));
+        assert_eq!(t["userTrace"]["phases"], true);
+        assert_eq!(t["userTrace"]["userRules"], true);
+        assert_eq!(t["userTrace"]["wmes"], false);
+        h.ok(
+            "evaluate",
+            json!({"expression": "trace -p remove", "context": "repl"}),
+        );
+        let t = h.ok("soar/trace", json!({"threadId": 1}));
+        assert_eq!(t["userTrace"]["phases"], false);
+        assert_eq!(t["userTrace"]["decisions"], true);
     }
 
     #[test]

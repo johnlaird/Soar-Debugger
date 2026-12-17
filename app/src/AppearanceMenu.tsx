@@ -11,11 +11,20 @@ import {
 } from "./appearance";
 
 /**
- * The Appearance menu in the toolbar: background colour, interface font,
- * trace font and font size. Each change applies at once and is saved in the
- * configuration file.
+ * The Appearance settings: background colour, interface font, trace font and
+ * font size. Each change applies at once and is saved in the configuration
+ * file. On the connect panel it is a menu behind a button; in the Settings
+ * layout (`inline`) it is a section of its own.
  */
-export function AppearanceMenu({ value, onChange }: { value: Appearance; onChange: (a: Appearance) => void }) {
+export function AppearanceMenu({
+  value,
+  onChange,
+  inline = false,
+}: {
+  value: Appearance;
+  onChange: (a: Appearance) => void;
+  inline?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [savedTo, setSavedTo] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -38,6 +47,64 @@ export function AppearanceMenu({ value, onChange }: { value: Appearance; onChang
     void saveAppearance(next).then(setSavedTo);
   };
 
+  const controls = (
+    <>
+      <div>
+        Background
+        <div className="swatches" role="group" aria-label="Background">
+          {BACKGROUNDS.map((b) => (
+            <button
+              key={b.name}
+              type="button"
+              title={b.name}
+              aria-label={b.name}
+              aria-pressed={value.background === b.name}
+              style={{ background: `linear-gradient(${b.tint}, ${b.canvas})` }}
+              onClick={() => set({ background: b.name })}
+            />
+          ))}
+        </div>
+      </div>
+      <label>
+        Font
+        <select value={value.font} onChange={(e) => set({ font: e.target.value })}>
+          {FONTS.map((f) => (
+            <option key={f.name}>{f.name}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Trace font
+        <select value={value.traceFont} onChange={(e) => set({ traceFont: e.target.value })}>
+          {TRACE_FONTS.map((f) => (
+            <option key={f.name}>{f.name}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Font size
+        <select value={value.fontSize} onChange={(e) => set({ fontSize: Number(e.target.value) })}>
+          {FONT_SIZES.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button type="button" onClick={() => set(DEFAULT_APPEARANCE)}>
+        Reset to defaults
+      </button>
+      {savedTo && <p className="muted">Saved in {savedTo}</p>}
+    </>
+  );
+
+  if (inline)
+    return (
+      <section className="panel appearance-panel" aria-label="Appearance">
+        <h2>Appearance</h2>
+        {controls}
+      </section>
+    );
   return (
     <div className="appearance" ref={box}>
       <button type="button" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(!open)}>
@@ -45,52 +112,7 @@ export function AppearanceMenu({ value, onChange }: { value: Appearance; onChang
       </button>
       {open && (
         <div className="appearance-menu" role="dialog" aria-label="Appearance">
-          <div>
-            Background
-            <div className="swatches" role="group" aria-label="Background">
-              {BACKGROUNDS.map((b) => (
-                <button
-                  key={b.name}
-                  type="button"
-                  title={b.name}
-                  aria-label={b.name}
-                  aria-pressed={value.background === b.name}
-                  style={{ background: `linear-gradient(${b.tint}, ${b.canvas})` }}
-                  onClick={() => set({ background: b.name })}
-                />
-              ))}
-            </div>
-          </div>
-          <label>
-            Font
-            <select value={value.font} onChange={(e) => set({ font: e.target.value })}>
-              {FONTS.map((f) => (
-                <option key={f.name}>{f.name}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Trace font
-            <select value={value.traceFont} onChange={(e) => set({ traceFont: e.target.value })}>
-              {TRACE_FONTS.map((f) => (
-                <option key={f.name}>{f.name}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Font size
-            <select value={value.fontSize} onChange={(e) => set({ fontSize: Number(e.target.value) })}>
-              {FONT_SIZES.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button type="button" onClick={() => set(DEFAULT_APPEARANCE)}>
-            Reset to defaults
-          </button>
-          {savedTo && <p className="muted">Saved in {savedTo}</p>}
+          {controls}
         </div>
       )}
     </div>

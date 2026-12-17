@@ -5,14 +5,10 @@ import { AppearanceMenu } from "./AppearanceMenu";
 import { DEFAULT_APPEARANCE, applyAppearance, loadAppearance } from "./appearance";
 import { ConnectPanel, type ConnectRequest } from "./ConnectPanel";
 import { Prompt } from "./Prompt";
-import { TraceView } from "./TraceView";
-import {
-  CoreClient,
-  type CompletionTarget,
-  type DapEvent,
-  type ThreadInfo,
-  type Transport,
-} from "./protocol";
+import { EXTRA_DEFAULT, FOLD_DEFAULT, type FoldFlags, TraceView } from "./TraceView";
+import { SettingsView } from "./SettingsView";
+import { Splitter, usePaneSizes } from "./Splitter";
+import { CoreClient, type CompletionTarget, type DapEvent, type ThreadInfo, type Transport } from "./protocol";
 import { isStopCommand } from "./soarText";
 import { DatamapView } from "./DatamapView";
 import { MemoriesView } from "./MemoriesView";
@@ -68,7 +64,12 @@ export function App({ transport }: { transport: Transport }) {
   const [selection, setSelection] = useState<Selection>({});
   const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
   // Stage 3: the rules layout, and a rule to open in it.
-  const [layout, setLayout] = useState<"debug" | "rules" | "memories" | "datamap">("debug");
+  const [layout, setLayout] = useState<"debug" | "rules" | "memories" | "datamap" | "settings">("debug");
+  // Settings layout: what the trace shows besides the watch settings, and folds.
+  const [traceExtras, setTraceExtras] = useState<Set<string>>(() => new Set(EXTRA_DEFAULT));
+  const [traceFold, setTraceFold] = useState<FoldFlags>(FOLD_DEFAULT);
+  // The Run layout's pane sizes, changed by dragging the bars between panes.
+  const [paneSizes, setPaneSizes, resetPaneSizes] = usePaneSizes();
   const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
   // The rule whose matches the Run layout's Rule matches tab shows; `n`
   // changes only when a rule is picked there, which opens the tab.
@@ -261,9 +262,7 @@ export function App({ transport }: { transport: Transport }) {
       setCurrent(r.soar.checkpoint?.threadId ?? r.soar.threads[0]?.id ?? null);
       const cp = r.soar.checkpoint;
       if (cp) {
-        setNotice(
-          [`Restored the checkpoint at decision ${cp.decision}.`, ...cp.warnings].join(" "),
-        );
+        setNotice([`Restored the checkpoint at decision ${cp.decision}.`, ...cp.warnings].join(" "));
       }
       setDecisions({});
       bump();
@@ -389,7 +388,16 @@ export function App({ transport }: { transport: Transport }) {
   );
 
   return (
-    <div className={`window layout-${layout}`}>
+    <div
+      className={`window layout-${layout}`}
+      style={
+        {
+          "--left-w": `${paneSizes.left}px`,
+          "--right-w": `${paneSizes.right}px`,
+          "--bottom-h": `${paneSizes.bottom}px`,
+        } as React.CSSProperties
+      }
+    >
       <header className="toolbar">
         <div className="layout-switch" role="tablist" aria-label="Layout">
           <button type="button" role="tab" aria-selected={layout === "debug"} onClick={() => setLayout("debug")}>
@@ -403,6 +411,9 @@ export function App({ transport }: { transport: Transport }) {
           </button>
           <button type="button" role="tab" aria-selected={layout === "datamap"} onClick={() => setLayout("datamap")}>
             Datamap
+          </button>
+          <button type="button" role="tab" aria-selected={layout === "settings"} onClick={() => setLayout("settings")}>
+            Settings
           </button>
         </div>
         <nav className="agent-tabs" aria-label="Agents">
@@ -440,32 +451,53 @@ export function App({ transport }: { transport: Transport }) {
             </form>
           )}
         </nav>
+        {connected.checkpoints && (
+          <button
+            type="button"
+            disabled={running}
+            title="Save this agent as it is now to a file, to resume from it in a later run (start page: Resume from a checkpoint)"
+            onClick={() => void saveCheckpoint()}
+          >
+            Checkpoint…
+          </button>
+        )}
+        <span className="decision">Decision {decision ?? "–"}</span>
+        <span className="status" role="status" title={notice ?? undefined}>
+          <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
+          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
+        </span>
+        <button type="button" onClick={() => void disconnect()}>
+          Disconnect
+        </button>
+      </header>
+
+      {/* The commands: between the middle panes and the decision timeline. */}
+      <div className="command-bar" role="toolbar" aria-label="Commands">
         <div className="run-controls" role="group" aria-label="Run controls">
-          {canStepBack && (
-            <>
-              <button
-                type="button"
-                disabled={running || !decision}
-                onClick={() => void run("reverseContinue")}
-                title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
-              >
-                ◀◀ Back
-              </button>
-              <button
-                type="button"
-                disabled={running || !decision}
-                onClick={() => void run("stepBack")}
-                title="Put the agent back one decision; running on continues from there"
-              >
-                ◀ Step back
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => runCommand("init-soar")}
+            title="init-soar: reinitialize the agent"
+          >
+            init-soar
+          </button>
           <button type="button" disabled={running} onClick={() => void run("stepIn")} title="Run one phase">
-            Step phase
+            Phase
           </button>
           <button type="button" disabled={running} onClick={() => void run("next")} title="Run one decision">
-            Step decision
+            Decision
+          </button>
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => void run("continue")}
+            title="Run until a breakpoint, a halt or Stop"
+          >
+            Run
+          </button>
+          <button type="button" disabled={!running} onClick={() => void run("pause")}>
+            Stop
           </button>
           <span className="run-n">
             <button
@@ -482,12 +514,6 @@ export function App({ transport }: { transport: Transport }) {
               onChange={(e) => setRunCount(e.target.value)}
             />
           </span>
-          <button type="button" disabled={running} onClick={() => void run("continue")}>
-            Run
-          </button>
-          <button type="button" disabled={!running} onClick={() => void run("pause")}>
-            Stop
-          </button>
           <button
             type="button"
             className="fast-toggle"
@@ -501,6 +527,8 @@ export function App({ transport }: { transport: Transport }) {
           >
             Fast Execution
           </button>
+        </div>
+        <div className="command-bar-end">
           <select
             aria-label="Watch level"
             defaultValue=""
@@ -517,38 +545,20 @@ export function App({ transport }: { transport: Transport }) {
             <option value="4">4 WMEs</option>
             <option value="5">5 preferences</option>
           </select>
-        </div>
-        <button
-          type="button"
-          title="Choose a Soar file and source it into this agent"
-          onClick={() =>
-            void pickPath("soar-file", "Choose a Soar file to source").then((path) => {
-              if (path) runCommand(sourceCommand(path));
-            })
-          }
-        >
-          Source…
-        </button>
-        {connected.checkpoints && (
           <button
             type="button"
-            disabled={running}
-            title="Save this agent as it is now to a file, to resume from it in a later run (start page: Resume from a checkpoint)"
-            onClick={() => void saveCheckpoint()}
+            title="Choose a Soar file and source it into this agent"
+            onClick={() =>
+              void pickPath("soar-file", "Choose a Soar file to source").then((path) => {
+                if (path) runCommand(sourceCommand(path));
+              })
+            }
           >
-            Checkpoint…
+            Source…
           </button>
-        )}
-        <span className="decision">Decision {decision ?? "–"}</span>
-        <span className="status" role="status" title={notice ?? undefined}>
-          <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
-          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
-        </span>
-        {appearanceMenu}
-        <button type="button" onClick={() => void disconnect()}>
-          Disconnect
-        </button>
-      </header>
+          {current !== null && agent && <CommandButtons onRun={runCommand} />}
+        </div>
+      </div>
 
       <aside className="left" hidden={layout !== "debug"}>
         <GoalStack
@@ -569,10 +579,7 @@ export function App({ transport }: { transport: Transport }) {
             <button type="button" disabled={viewing <= 0} onClick={() => setViewing(viewing - 1)}>
               ◀ 1
             </button>
-            <button
-              type="button"
-              onClick={() => setViewing(viewing + 1 >= (decision ?? 0) ? null : viewing + 1)}
-            >
+            <button type="button" onClick={() => setViewing(viewing + 1 >= (decision ?? 0) ? null : viewing + 1)}>
               1 ▶
             </button>
             <button type="button" className="primary" onClick={() => setViewing(null)}>
@@ -612,15 +619,10 @@ export function App({ transport }: { transport: Transport }) {
               onSelectId={(id) => setSelection({ id })}
               selectedId={selection.id}
               locate={locate}
+              extras={traceExtras}
+              foldFlags={traceFold}
             />
-            <Prompt
-              agent={agent.name}
-              running={running}
-              queued={queued}
-              onSubmit={runCommand}
-              complete={complete}
-            />
-            <CommandButtons onRun={runCommand} />
+            <Prompt agent={agent.name} running={running} queued={queued} onSubmit={runCommand} complete={complete} />
           </>
         ) : (
           <p className="muted panel">The kernel has no agents. Create one with +.</p>
@@ -645,10 +647,37 @@ export function App({ transport }: { transport: Transport }) {
         )}
       </aside>
 
+      {layout === "debug" &&
+        (["left", "right", "bottom"] as const).map((edge) => (
+          <Splitter key={edge} edge={edge} sizes={paneSizes} onResize={setPaneSizes} onReset={resetPaneSizes} />
+        ))}
+
       <footer className="timeline" hidden={layout !== "debug"}>
         {current !== null && (
           <>
             <Timeline
+              stepBack={
+                canStepBack ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={running || !decision}
+                      onClick={() => void run("reverseContinue")}
+                      title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
+                    >
+                      ◀◀ Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={running || !decision}
+                      onClick={() => void run("stepBack")}
+                      title="Put the agent back one decision; running on continues from there"
+                    >
+                      ◀ Step back
+                    </button>
+                  </>
+                ) : undefined
+              }
               key={current}
               client={client}
               threadId={current}
@@ -716,6 +745,27 @@ export function App({ transport }: { transport: Transport }) {
                 lookBack(d === decision ? null : d);
                 setLayout("debug");
               }}
+            />
+          ) : (
+            <p className="muted panel">The kernel has no agents.</p>
+          )}
+          {noticeBox}
+        </main>
+      )}
+
+      {layout === "settings" && (
+        <main className="rules-area">
+          {current !== null ? (
+            <SettingsView
+              appearance={<AppearanceMenu inline value={appearance} onChange={setAppearance} />}
+              client={client}
+              threadId={current}
+              version={versions[current] ?? 0}
+              onCommand={runCommand}
+              extras={traceExtras}
+              onExtras={setTraceExtras}
+              fold={traceFold}
+              onFold={setTraceFold}
             />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>

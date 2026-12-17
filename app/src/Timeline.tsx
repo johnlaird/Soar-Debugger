@@ -6,7 +6,11 @@ import { memoryKind } from "./memories";
 /** Soar's decision cycle; propose and apply are elaboration phases. */
 export const PHASES = [
   { key: "input", label: "Input", about: "the input link is updated" },
-  { key: "propose", label: "Propose", about: "elaboration: rules propose operators and elaborate states, in waves until quiescence" },
+  {
+    key: "propose",
+    label: "Propose",
+    about: "elaboration: rules propose operators and elaborate states, in waves until quiescence",
+  },
   { key: "decide", label: "Decide", about: "an operator is selected, or an impasse makes a substate" },
   { key: "apply", label: "Apply", about: "elaboration: rules apply the selected operator, in waves until quiescence" },
   { key: "output", label: "Output", about: "commands on the output link go to the environment" },
@@ -14,7 +18,8 @@ export const PHASES = [
 
 /**
  * Where the agent is in its decision cycle, like the Java debugger's phase
- * diagram: the five phases in order, with the one it runs next marked.
+ * diagram: the five phases in order, joined by arrows, with a loop from
+ * Output back to Input, and the one it runs next marked.
  */
 export function PhaseStrip({ phase }: { phase?: string }) {
   const next = PHASES.find((p) => p.key === phase);
@@ -22,7 +27,11 @@ export function PhaseStrip({ phase }: { phase?: string }) {
     <ol
       className="phase-strip"
       aria-label={next ? `Stopped before the ${next.label.toLowerCase()} phase` : "Decision-cycle phase"}
-      title={next ? `Stopped before the ${next.label.toLowerCase()} phase: ${next.about}.` : "The kernel has not said which phase is next."}
+      title={
+        next
+          ? `Stopped before the ${next.label.toLowerCase()} phase: ${next.about}.`
+          : "The kernel has not said which phase is next."
+      }
     >
       {PHASES.map((p) => (
         <li
@@ -63,6 +72,7 @@ export function Timeline({
   onMarksPerDecision,
   phase,
   fast = false,
+  stepBack,
 }: {
   client: CoreClient;
   threadId: number;
@@ -78,6 +88,8 @@ export function Timeline({
   phase?: string;
   /** Fast Execution is on: nothing is recorded. */
   fast?: boolean;
+  /** The step-back buttons, shown after the phases (Soar-Rust only). */
+  stepBack?: React.ReactNode;
 }) {
   const [span, setSpan] = useState(200);
   const [view, setView] = useState<HistoryView | null>(null);
@@ -121,10 +133,7 @@ export function Timeline({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, threadId, version, from, to]);
 
-  const bars = useMemo(
-    () => (view ? spans(view.stackAtStart, view.records, view.from, view.to) : []),
-    [view],
-  );
+  const bars = useMemo(() => (view ? spans(view.stackAtStart, view.records, view.from, view.to) : []), [view]);
   const records = useMemo(() => view?.records ?? [], [view]);
   const byDecision = useMemo(() => new Map(records.map((r) => [r.decision, r])), [records]);
 
@@ -157,13 +166,13 @@ export function Timeline({
     <section className="panel timeline-panel" aria-label="Decision timeline">
       <div className="panel-head">
         <h2>Decision timeline</h2>
-        <span className="head-label">Phase</span>
         <PhaseStrip phase={phase} />
-        <span className="muted range">
-          {view && view.records.length > 0
-            ? `${view.from.toLocaleString()} – ${view.to.toLocaleString()}`
-            : "nothing recorded yet"}
-        </span>
+        {stepBack && (
+          <span className="step-back" role="group" aria-label="Step back">
+            {stepBack}
+          </span>
+        )}
+        {!(view && view.records.length > 0) && <span className="muted range">nothing recorded yet</span>}
         <span className="head-label">Display</span>
         <select aria-label="Decisions shown" value={span} onChange={(e) => setSpan(Number(e.target.value))}>
           {SPANS.map((s) => (
@@ -173,11 +182,7 @@ export function Timeline({
           ))}
         </select>
         <label className="check" title="Mark the WMEs changed in the latest decision, not since the previous stop">
-          <input
-            type="checkbox"
-            checked={marksPerDecision}
-            onChange={(e) => onMarksPerDecision(e.target.checked)}
-          />{" "}
+          <input type="checkbox" checked={marksPerDecision} onChange={(e) => onMarksPerDecision(e.target.checked)} />{" "}
           marks per decision
         </label>
         <label
@@ -250,20 +255,18 @@ export function Timeline({
                 const isState = b.kind === "state";
                 return (
                   <g key={i} className={isState ? "bar-state" : "bar-op"}>
-                    <rect
-                      x={bx}
-                      y={isState ? y + 1 : y + 4}
-                      width={bw}
-                      height={isState ? LANE - 2 : LANE - 8}
-                      rx={3}
-                    >
+                    <rect x={bx} y={isState ? y + 1 : y + 4} width={bw} height={isState ? LANE - 2 : LANE - 8} rx={3}>
                       <title>{`${b.label} (${b.id}) · ${b.start}–${b.end - 1}`}</title>
                     </rect>
-                    {bw > 40 && (!isState || !bars.some((o) => o.kind === "operator" && o.depth === b.depth && o.start < b.end && o.end > b.start)) && (
-                      <text x={bx + 4} y={y + 15} className="bar-label">
-                        {clip(isState ? `${b.label}` : b.label, bw - 8)}
-                      </text>
-                    )}
+                    {bw > 40 &&
+                      (!isState ||
+                        !bars.some(
+                          (o) => o.kind === "operator" && o.depth === b.depth && o.start < b.end && o.end > b.start,
+                        )) && (
+                        <text x={bx + 4} y={y + 15} className="bar-label">
+                          {clip(isState ? `${b.label}` : b.label, bw - 8)}
+                        </text>
+                      )}
                   </g>
                 );
               })}
@@ -282,12 +285,7 @@ export function Timeline({
                     </path>
                   )}
                   {(r.memory ?? []).length > 0 && (
-                    <circle
-                      cx={cx}
-                      cy={memoryY + LANE / 2}
-                      r={4}
-                      className={`memory-mark ${memoryKind(r.memory!)}`}
-                    >
+                    <circle cx={cx} cy={memoryY + LANE / 2} r={4} className={`memory-mark ${memoryKind(r.memory!)}`}>
                       <title>{`${r.decision}: ${r.memory!.join(", ")}`}</title>
                     </circle>
                   )}
@@ -321,7 +319,13 @@ export function Timeline({
               </g>
             )}
             {viewing !== null && viewing >= view.from && viewing <= view.to && (
-              <line x1={x(viewing) + col / 2} x2={x(viewing) + col / 2} y1={AXIS - 4} y2={height} className="view-line" />
+              <line
+                x1={x(viewing) + col / 2}
+                x2={x(viewing) + col / 2}
+                y1={AXIS - 4}
+                y2={height}
+                className="view-line"
+              />
             )}
           </svg>
         )}
@@ -350,4 +354,3 @@ export function tickValues(from: number, to: number, most: number): number[] {
   for (let t = Math.ceil(from / step) * step; t <= to; t += step) out.push(t);
   return out;
 }
-
