@@ -147,9 +147,21 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Soar-Rust's soar-sml at the commit the debugger pins (Cargo.lock), for
+      # stepping back over SML.
+      - name: Build Soar-Rust's soar-sml
+        run: |
+          REV=$(grep -A2 'name = "soar-core"' Cargo.lock | sed -n 's/.*Soar-Rust?rev=[^#]*#\([0-9a-f]*\).*/\1/p' | head -1)
+          test -n "$REV"
+          cargo install --locked --root "$RUNNER_TEMP/soar-rust" \
+            --git https://github.com/Center-for-Integrated-Cognition/Soar-Rust --rev "$REV" \
+            --features soar-rust soar-sml
+
       - name: SML integration test
         env:
           SOAR_BIN: ${{ github.workspace }}/soar/out/soar
         run: |
           test -x "$SOAR_BIN"
+          export SOAR_SML="$RUNNER_TEMP/soar-rust/bin/soar-sml"
+          test -x "$SOAR_SML"
           cargo test -p soar-debugger-core --test sml_soar -- --nocapture

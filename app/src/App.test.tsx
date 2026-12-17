@@ -766,6 +766,37 @@ describe("App", () => {
     });
   });
 
+  it("starts an installed Soar-Rust, or the built-in copy when asked", async () => {
+    const core = fakeCore();
+    render(<App transport={core} />);
+    fireEvent.change(await screen.findByLabelText("Soar-Rust program or folder"), {
+      target: { value: "C:\\SoarRust" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Soar-Rust" }));
+    await screen.findByText(/embedded/);
+    expect(core.requests.find((r) => r.command === "launch")!.arguments).toEqual({
+      kernel: "soar-rust",
+      soarRustPath: "C:\\SoarRust",
+    });
+
+    cleanup();
+    const next = fakeCore();
+    render(<App transport={next} />);
+    expect((await screen.findByLabelText("Soar-Rust program or folder")) as HTMLInputElement).toHaveProperty(
+      "value",
+      "C:\\SoarRust",
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /built into the debugger/ }));
+    expect(screen.getByLabelText("Soar-Rust program or folder")).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "Start Soar-Rust" }));
+    await screen.findByText(/embedded/);
+    expect(next.requests.find((r) => r.command === "launch")!.arguments).toEqual({
+      kernel: "soar-rust",
+      builtIn: true,
+    });
+    localStorage.clear();
+  });
+
   it("steps back with embedded Soar-Rust, and goes back to a decision from the timeline", async () => {
     const core = fakeCore();
     render(<App transport={core} />);

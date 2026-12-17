@@ -15,6 +15,13 @@
 //! dispatch thread delivers responses and events in the order they arrived,
 //! so the output of `run` follows the trace of that run. The dispatch thread
 //! never waits on the kernel itself.
+//!
+//! Stepping back: Soar-Rust 0.0.7 and later have a `snapshot` command that
+//! keeps copies of the agent by decision inside the kernel and restores one.
+//! The adapter asks each agent whether it has the command; if it does,
+//! snapshots are turned on (every
+//! [`crate::embedded::SnapshotPolicy::every`] decisions) and
+//! the kernel can step back as embedded Soar-Rust does.
 
 pub mod trace_xml;
 pub mod xml;
@@ -77,6 +84,10 @@ struct Inner {
     /// A run is going on with the kernel's text output off; held while
     /// turning it off or on.
     quiet_run: Mutex<bool>,
+    /// The agents have the `snapshot` command (None: not asked yet).
+    snapshots: Mutex<Option<bool>>,
+    /// How often the kernel takes snapshots, and how many it keeps.
+    snapshot_policy: Mutex<(u64, usize)>,
     /// Breakpoints are set: each trace event is handled (and any stop it
     /// asks for sent) before it is acknowledged, so the kernel stops within
     /// a step of the hit rather than runs on while the debugger catches up.
@@ -130,6 +141,8 @@ impl SmlAdapter {
             own_host: AtomicBool::new(false),
             quiet_run: Mutex::new(false),
             hold_acks: AtomicBool::new(false),
+            snapshots: Mutex::new(None),
+            snapshot_policy: Mutex::new((50, 200)),
         });
 
         let (tx, rx) = mpsc::channel();
@@ -200,8 +213,23 @@ impl SmlAdapter {
         }
         for agent in self.agents()? {
             self.inner.register_trace(&agent)?;
+            self.inner.setup_snapshots(&agent);
         }
         Ok(())
+    }
+
+    /// How often the kernel takes snapshots (every `every` decisions, and
+    /// where each run starts) and how many it keeps; sent to the agents now
+    /// if they have the `snapshot` command.
+    pub fn snapshot_policy(&self, every: u64, keep: usize) {
+        *self.inner.snapshot_policy.lock().unwrap() = (every.max(1), keep.max(2));
+        if *self.inner.snapshots.lock().unwrap() == Some(true)
+            && let Ok(agents) = self.agents()
+        {
+            for agent in agents {
+                self.inner.turn_on_snapshots(&agent);
+            }
+        }
     }
 }
 
@@ -269,6 +297,50 @@ impl Inner {
             &[("eventid", "xml-trace-output"), ("agent", agent)],
         )
         .map(|_| ())
+    }
+
+    /// Asks the agent whether it has the `snapshot` command (Soar-Rust
+    /// 0.0.7 and later) and, if so, turns snapshots on. The first agent's
+    /// answer also names the kernel (`Soar-Rust 0.0.7`).
+    fn setup_snapshots(&self, agent: &str) {
+        let known = *self.snapshots.lock().unwrap();
+        let has = match known {
+            Some(has) => has,
+            None => {
+                let has = self.cmdline(agent, "snapshot").is_some_and(|(text, err)| {
+                    !err && text.trim_start().starts_with("Snapshots are")
+                });
+                *self.snapshots.lock().unwrap() = Some(has);
+                if let Some((text, false)) = self.cmdline(agent, "version")
+                    && let Some(name) = soar_rust_name(&text)
+                {
+                    self.info.lock().unwrap().name = name;
+                }
+                if has {
+                    self.info.lock().unwrap().supports_step_back = true;
+                }
+                has
+            }
+        };
+        if has {
+            self.turn_on_snapshots(agent);
+        }
+    }
+
+    fn turn_on_snapshots(&self, agent: &str) {
+        let (every, keep) = *self.snapshot_policy.lock().unwrap();
+        let _ = self.cmdline(
+            agent,
+            &format!("snapshot --on --every {every} --keep {keep}"),
+        );
+    }
+
+    /// A command line's text, and whether it failed.
+    fn cmdline(&self, agent: &str, line: &str) -> Option<(String, bool)> {
+        let reply = self
+            .call("cmdline", true, &[("agent", agent), ("line", line)])
+            .ok()?;
+        Some((result_text(&reply), reply.child("error").is_some()))
     }
 
     fn emit(&self, event: KernelEvent) {
@@ -499,6 +571,7 @@ fn handle_event(inner: &Arc<Inner>, el: &Element) {
             let name2 = name.clone();
             std::thread::spawn(move || {
                 let _ = inner2.register_trace(&name2);
+                inner2.setup_snapshots(&name2);
             });
             inner.emit(KernelEvent::AgentCreated(name));
         }
@@ -637,8 +710,54 @@ impl KernelAdapter for SmlAdapter {
         Ok(())
     }
 
+    /// Soar-Rust's `snapshot --restore`: the kernel copies back its latest
+    /// snapshot at or before `decision` and runs on, silently, to its end.
+    fn restore(&self, agent: &str, decision: u64) -> Result<u64, AdapterError> {
+        if !self.inner.info.lock().unwrap().supports_step_back {
+            return Err(AdapterError::Command(
+                "this kernel cannot step back; it needs Soar-Rust 0.0.7 or later".to_owned(),
+            ));
+        }
+        let out = self.execute_line(agent, &format!("snapshot --restore {decision}"))?;
+        if out.is_error {
+            return Err(AdapterError::Command(
+                out.text.trim().trim_start_matches("snapshot: ").to_owned(),
+            ));
+        }
+        out.text
+            .trim()
+            .parse()
+            .map_err(|_| AdapterError::Command(format!("unexpected answer: {}", out.text.trim())))
+    }
+
+    fn snapshots(&self, agent: &str) -> Result<Vec<u64>, AdapterError> {
+        if !self.inner.info.lock().unwrap().supports_step_back {
+            return Ok(Vec::new());
+        }
+        let out = self.execute_line(agent, "snapshot --list")?;
+        Ok(out
+            .text
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect())
+    }
+
     fn disconnect(&self) {
         self.inner.close("closed by the debugger");
+    }
+}
+
+/// `Soar-Rust 0.0.7` from an agent's `version` text (`Soar-Rust\nversion
+/// 0.0.7\n...`); None for any other kernel.
+fn soar_rust_name(version: &str) -> Option<String> {
+    let mut lines = version.lines().map(str::trim);
+    let product = lines.next()?;
+    if !product.starts_with("Soar-Rust") {
+        return None;
+    }
+    match lines.find_map(|l| l.strip_prefix("version ")) {
+        Some(v) => Some(format!("{product} {}", v.trim())),
+        None => Some(product.to_owned()),
     }
 }
 
@@ -697,6 +816,8 @@ mod tests {
             own_host: AtomicBool::new(false),
             quiet_run: Mutex::new(false),
             hold_acks: AtomicBool::new(false),
+            snapshots: Mutex::new(None),
+            snapshot_policy: Mutex::new((50, 200)),
         });
         let (tx, rx) = mpsc::channel();
         let reader_inner = inner.clone();

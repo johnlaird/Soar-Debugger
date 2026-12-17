@@ -789,3 +789,88 @@ fn datamap_over_sml() {
     let never = &report["coverage"]["neverCreated"];
     assert_eq!(never[0]["path"], "top state ^unused", "{report}");
 }
+
+/// Soar-Rust's `soar-sml` (0.0.7 or later), started by "Start Soar-Rust":
+/// stepping back over SML with the kernel's own snapshots. Set `SOAR_SML`
+/// to the program (or its folder) to run this test.
+#[test]
+fn soar_rust_steps_back_over_sml() {
+    let Ok(soar_sml) = std::env::var("SOAR_SML") else {
+        eprintln!("skipped: set SOAR_SML to Soar-Rust's soar-sml program to run this test");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("soar-sml-steps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("count.soar");
+    std::fs::write(
+        &file,
+        r#"
+sp {propose*init (state <s> ^superstate nil -^count) --> (<s> ^operator <o> + =) (<o> ^name init)}
+sp {apply*init (state <s> ^operator.name init) --> (<s> ^count 0)}
+sp {propose*inc (state <s> ^count <c>) --> (<s> ^operator <o> + =) (<o> ^name inc ^n <c>)}
+sp {propose*dec (state <s> ^count <c>) --> (<s> ^operator <o> + =) (<o> ^name dec ^n <c>)}
+sp {apply*inc (state <s> ^operator <o> ^count <c>) (<o> ^name inc) --> (<s> ^count <c> - (+ <c> 1))}
+sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^count <c> - (- <c> 1))}
+"#,
+    )
+    .unwrap();
+    let wait = Duration::from_secs(30);
+    let mut c = Client::new();
+    c.ok("initialize", json!({"adapterID": "soar"}));
+    let body = c.ok(
+        "launch",
+        json!({"kernel": "soar-rust", "soarRustPath": soar_sml, "source": file.to_str().unwrap(), "snapshotEvery": 4}),
+    );
+    let kernel = body["soar"]["kernel"].as_str().unwrap();
+    assert!(
+        kernel.starts_with("Soar-Rust 0.") && !kernel.contains("embedded"),
+        "{body}"
+    );
+    let caps = c.wait_event("capabilities", wait);
+    assert_eq!(caps["capabilities"]["supportsStepBack"], true);
+    let ops = |hist: &Value| -> Vec<String> {
+        hist["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["lines"][0]["name"].as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    let wm = |c: &mut Client| -> Vec<String> {
+        let s = c.ok("soar/state", json!({"refresh": true}));
+        let mut w: Vec<String> = s["wmes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| format!("{} {} {} {}", w["id"], w["attr"], w["value"], w["timetag"]))
+            .collect();
+        w.sort();
+        w
+    };
+
+    c.ok("soar/run", json!({"unit": "decision", "count": 10}));
+    c.wait_event("stopped", wait);
+    let first = c.ok("soar/history", json!({}));
+    assert_eq!(first["last"], 10, "{first}");
+    let wm10 = wm(&mut c);
+
+    // One decision back, then forward again: the same working memory.
+    c.ok("stepBack", json!({}));
+    let stopped = c.wait_event("stopped", wait);
+    assert_eq!(stopped["reason"], "step");
+    assert_eq!(stopped["soar"]["decisions"]["1"], 9, "{stopped}");
+
+    // Back to 3, then on to 10: the same operators (random choices included).
+    let r = c.ok("soar/restoreTo", json!({"decision": 3}));
+    assert_eq!(r["decision"], 3);
+    c.wait_event("stopped", wait);
+    c.ok("soar/run", json!({"unit": "decision", "count": 7}));
+    c.wait_event("stopped", wait);
+    let again = c.ok("soar/history", json!({}));
+    assert_eq!(ops(&again), ops(&first), "{again}");
+    assert_eq!(wm(&mut c), wm10);
+    let snaps = c.ok("soar/snapshots", json!({}));
+    assert_eq!(snaps["earliest"], 0, "{snaps}");
+    c.ok("disconnect", json!({"terminateDebuggee": true}));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -147,6 +147,7 @@ The debugger records every decision's working-memory changes, selected operators
 
 - **With an SML kernel (Soar 9.6):** looking back only. Past state is rebuilt for viewing; to continue from it, the debugger can reset with `init-soar` and re-run to that decision, which is exact only when the environment is deterministic.
 - **With Soar-Rust linked in:** the core takes snapshots every N decisions and replays from the nearest one, so step back and continue from any earlier decision.
+- **With Soar-Rust over SML (0.0.7 and later):** the kernel keeps the snapshots itself (its `snapshot` command: on, restore, list), so an installed or attached Soar-Rust steps back the same way. "Start Soar-Rust" starts the newest installed `soar-sml`, so a new Soar-Rust release needs no new debugger; the linked-in copy is the fallback.
 
 ![Timeline and breakpoints mockup](mockups/timeline.png)
 
@@ -187,7 +188,7 @@ Reasons:
 
 The core speaks SML over its socket protocol, so it attaches to Soar 9.6 kernels and to Soar-Rust's SML server like the Java debugger does. Two choices were made to keep the core independent of any one kernel:
 
-- A **kernel adapter** layer with two implementations: SML (any running kernel, local or remote) and embedded Soar-Rust (in the same process, with snapshots).
+- A **kernel adapter** layer with two implementations: SML (any running kernel, local or remote; with Soar-Rust 0.0.7 and later the kernel keeps snapshots for stepping back) and embedded Soar-Rust (in the same process, with snapshots).
 - An **event store** that records the XML trace, WME changes, firings and decisions as typed records, which every view reads; views never parse trace text.
 - A **client protocol** between the core and its user interface that follows the Debug Adapter Protocol for run control, breakpoints, the goal stack and working memory, with added requests for the trace, timeline and task panel. The standalone debugger is the first client; Visual Soar and, later, IDEs such as VS Code can be others.
 

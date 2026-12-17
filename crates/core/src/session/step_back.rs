@@ -3,7 +3,7 @@
 //!
 //! | Request | Does |
 //! | --- | --- |
-//! | `launch` `{kernel: "soar-rust", agent?, source?, snapshotEvery?, snapshotsKept?}` | runs Soar-Rust in the debugger's process and sources the files |
+//! | `launch` `{kernel: "soar-rust", soarRustPath?, builtIn?, agent?, source?, snapshotEvery?, snapshotsKept?}` | starts the newest installed Soar-Rust (`soar-sml`, or the one at `soarRustPath`) and attaches to it; with `builtIn`, or when none is installed, runs the copy built into the debugger; then sources the files |
 //! | `stepBack` `{threadId}` | back one decision |
 //! | `reverseContinue` `{threadId}` | back to the latest earlier decision where a breakpoint was hit, or to the earliest one that can be restored |
 //! | `soar/restoreTo` `{threadId, decision}` | back to the end of `decision` |
@@ -39,6 +39,71 @@ impl Session {
             "soar/snapshots" => self.snapshot_list(req),
             _ => return None,
         })
+    }
+
+    /// `launch` `{kernel: "soar-rust"}`: the newest installed `soar-sml`
+    /// over SML (so a new Soar-Rust release needs no new debugger), or the
+    /// built-in copy when asked for (`builtIn`) or when none is found. Over
+    /// SML, stepping back needs Soar-Rust 0.0.7 or later, which keeps the
+    /// snapshots in the kernel.
+    pub(super) fn launch_soar_rust(&self, req: &Request) -> Outcome {
+        let args = &req.arguments;
+        // (the unit tests use the built-in copy unless they ask otherwise, so
+        // that a soar-sml installed where they run does not change them)
+        let built_in = args
+            .get("builtIn")
+            .and_then(Value::as_bool)
+            .unwrap_or(cfg!(test));
+        let hint = args.get("soarRustPath").and_then(Value::as_str);
+        if !built_in {
+            if let Some(found) = crate::launch::find_soar_sml(hint) {
+                return self.launch_soar_sml(req, &found.program);
+            }
+            if hint.is_some_and(|h| !h.trim().is_empty()) {
+                return Err(format!(
+                    "no soar-sml program at {}",
+                    hint.unwrap_or_default()
+                ));
+            }
+        }
+        self.launch_embedded(req)
+    }
+
+    /// Starts an installed `soar-sml` with the request's agent and attaches.
+    fn launch_soar_sml(&self, req: &Request, program: &std::path::Path) -> Outcome {
+        use crate::launch::LaunchedKernel;
+        use crate::sml::SmlAdapter;
+        let args = &req.arguments;
+        let agent = args.get("agent").and_then(Value::as_str).unwrap_or("soar");
+        let launched = LaunchedKernel::start_soar_sml(program, agent).map_err(|e| e.to_string())?;
+        let mut tries = 0;
+        let adapter = loop {
+            match SmlAdapter::connect("127.0.0.1", launched.port) {
+                Ok(a) => break a,
+                Err(e) if tries >= 5 => return Err(e.to_string()),
+                Err(_) => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+        };
+        adapter.own_host();
+        let mut policy = crate::embedded::SnapshotPolicy::default();
+        if let Some(n) = args.get("snapshotEvery").and_then(Value::as_u64) {
+            policy.every = n.max(1);
+        }
+        if let Some(n) = args.get("snapshotsKept").and_then(Value::as_u64) {
+            policy.keep = usize::try_from(n).unwrap_or(usize::MAX).max(2);
+        }
+        adapter.snapshot_policy(policy.every, policy.keep);
+        let mut body = self
+            .install(Arc::new(adapter), Some(launched))
+            .map_err(|e| e.to_string())?;
+        self.start_journals("soar-rust");
+        body["soar"]["checkpoints"] = json!(true);
+        body["soar"]["program"] = json!(program.display().to_string());
+        self.source_files(req)?;
+        Ok(body)
     }
 
     /// Starts the embedded kernel, Soar-Rust (`kernel: "soar-rust"`).
