@@ -7,6 +7,8 @@ name: Release
 # and, optionally, the CI run whose installers to publish. Without a run, it
 # uses the latest successful CI run on main. The tag is made at that run's
 # commit. Release notes come from docs/releases/<tag>.md when it exists.
+# Tick "replace" to delete an existing release with the same tag (and the
+# tag) first, for example to republish it from a newer build.
 
 on:
   workflow_dispatch:
@@ -19,6 +21,10 @@ on:
         required: false
       prerelease:
         description: Mark as a pre-release
+        type: boolean
+        default: false
+      replace:
+        description: Delete an existing release with this tag, and the tag, first
         type: boolean
         default: false
 
@@ -85,6 +91,14 @@ jobs:
               "https://github.com/Center-for-Integrated-Cognition/Soar-Rust/archive/$sha.tar.gz"
           done
           ls -l dist/Soar-Rust-*-source.tar.gz
+
+      - name: Remove the old release
+        if: ${{ inputs.replace }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          fi
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" 2>/dev/null || true
 
       - name: Publish the release
         run: |
