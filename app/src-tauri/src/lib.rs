@@ -6,6 +6,7 @@
 
 use soar_debugger_core::protocol::Message;
 use soar_debugger_core::session::Session;
+use soar_debugger_core::startup::StartupOptions;
 use tauri::{Emitter, Manager};
 
 struct Core(Session);
@@ -54,6 +55,13 @@ fn write_settings(text: String) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
+/// The command-line options, such as `-remote -port N -agent NAME` from an
+/// application's `Agent::SpawnDebugger`.
+#[tauri::command]
+fn startup_options() -> StartupOptions {
+    StartupOptions::parse(std::env::args().skip(1))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -66,7 +74,12 @@ pub fn run() {
             app.manage(Core(session));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![dap, read_settings, write_settings])
+        .invoke_handler(tauri::generate_handler![
+            dap,
+            read_settings,
+            write_settings,
+            startup_options
+        ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 // Detach, and stop a kernel the debugger launched.

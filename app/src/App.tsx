@@ -8,7 +8,14 @@ import { Prompt } from "./Prompt";
 import { EXTRA_DEFAULT, FOLD_DEFAULT, type FoldFlags, TraceView } from "./TraceView";
 import { SettingsView } from "./SettingsView";
 import { Splitter, usePaneSizes } from "./Splitter";
-import { CoreClient, type CompletionTarget, type DapEvent, type ThreadInfo, type Transport } from "./protocol";
+import {
+  CoreClient,
+  startupOptions,
+  type CompletionTarget,
+  type DapEvent,
+  type ThreadInfo,
+  type Transport,
+} from "./protocol";
 import { isStopCommand } from "./soarText";
 import { DatamapView } from "./DatamapView";
 import { MemoriesView } from "./MemoriesView";
@@ -244,7 +251,8 @@ export function App({ transport }: { transport: Transport }) {
     setViewing(null);
   }
 
-  const connect = async ({ command, args }: ConnectRequest) => {
+  /** Connects; `agent` names the agent to show first, if it exists. */
+  const connect = async ({ command, args }: ConnectRequest, agent?: string | null) => {
     setConnecting(true);
     setConnectError(null);
     stepBackRef.current = false;
@@ -259,7 +267,8 @@ export function App({ transport }: { transport: Transport }) {
       }>(command, args);
       setConnected({ kernel: r.soar.kernel, stepBack: stepBackRef.current, checkpoints: r.soar.checkpoints === true });
       setThreads(r.soar.threads);
-      setCurrent(r.soar.checkpoint?.threadId ?? r.soar.threads[0]?.id ?? null);
+      const named = agent ? r.soar.threads.find((t) => t.name === agent) : undefined;
+      setCurrent(r.soar.checkpoint?.threadId ?? named?.id ?? r.soar.threads[0]?.id ?? null);
       const cp = r.soar.checkpoint;
       if (cp) {
         setNotice([`Restored the checkpoint at decision ${cp.decision}.`, ...cp.warnings].join(" "));
@@ -272,6 +281,26 @@ export function App({ transport }: { transport: Transport }) {
       setConnecting(false);
     }
   };
+
+  // Started by an application's SpawnDebugger (`-remote -port N -agent
+  // NAME`): attach to its kernel at once, as the Java debugger would.
+  const startupDone = useRef(false);
+  useEffect(() => {
+    if (coreVersion === null || connected !== null || startupDone.current) return;
+    startupDone.current = true;
+    void startupOptions()
+      .then((o) => {
+        if (!o) return;
+        if (o.ignored.length > 0) setNotice(`Ignored command-line options: ${o.ignored.join(" ")}`);
+        if (!o.attach) return;
+        return connect(
+          { command: "attach", args: { host: o.host ?? "127.0.0.1", port: o.port ?? 12121 } },
+          o.agent,
+        );
+      })
+      .catch((e: unknown) => setNotice(String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the core is ready
+  }, [coreVersion, connected]);
 
   const disconnect = async () => {
     await client.request("disconnect", { terminateDebuggee: true }).catch(() => {});

@@ -60,6 +60,15 @@ The kernel's name and version show in the status bar (for example *Soar-Rust 0.0
 
 **Attach to a running kernel.** Connects to a kernel that is already listening for SML connections: an environment that created its kernel with a listener, a kernel that another tool (such as the Java debugger) started, or Soar-Rust's `soar-sml` program. Give the host and port (12121 is Soar's default). With Soar-Rust 0.0.7 or later you can step back here too (section 10).
 
+**Started by your application (SpawnDebugger).** An application that calls `agent.SpawnDebugger(port)` can start the Soar Debugger in place of the Java debugger, with no change to the application. SpawnDebugger always runs `java -jar SoarJavaDebugger.jar -remote -port N -agent NAME`, so the debugger comes with a small `SoarJavaDebugger.jar` that starts the Soar Debugger with those options. It is installed next to the debugger's program (on Windows, `%LOCALAPPDATA%\Soar Debugger\SoarJavaDebugger.jar` for the `.exe` installer, `C:\Program Files\Soar Debugger\` for the `.msi`; on Linux, `/usr/lib/Soar Debugger/`) and is also a download on the release page. To use it, either:
+
+- copy it into the folder your application runs from (SpawnDebugger looks there first, before `SOAR_HOME` and the folder of Soar's library), or
+- give its path to SpawnDebugger: `agent.SpawnDebugger(port, "C:/path/to/SoarJavaDebugger.jar")`.
+
+Java must be on the `PATH` (SpawnDebugger runs `java`). The jar finds the debugger next to itself, where the installers put it, or on the `PATH`; set the `SOAR_DEBUGGER` environment variable to the debugger's program to use another copy (for example an AppImage). The debugger opens, attaches to the application's kernel at that port, shows that agent, and names its connection `java-debugger` with status `ready`, which is what the application waits for. This works with CSoar and with Soar-Rust's `soar-sml` (when the application uses `CreateRemoteConnection`).
+
+The debugger itself takes the Java debugger's options, so you can also start it by hand that way: `soar-debugger-app -remote -port 12121 -agent soar` (`-ip HOST` for another computer). Options it doesn't use, such as `-maximize`, are listed in a notice and otherwise ignored.
+
 ## 3. The main window
 
 The toolbar is one line across the top. It has:
@@ -206,6 +215,7 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 | Run summaries | `~/.soar-debugger/runs` (your home folder) |
 | Checkpoints | Files you choose with **Checkpoint…** |
 | Datamap | Read from the Visual Soar project; the debugger never changes it |
+| `SoarJavaDebugger.jar` (for SpawnDebugger) | Installed next to the debugger's program (section 2) |
 
 ## 13. Checkpoints: saving an agent to resume later
 

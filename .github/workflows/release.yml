@@ -74,6 +74,8 @@ jobs:
           find artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
             -exec sh -c 'for f; do cp "$f" "dist/$(basename "$f" | tr " " "-")"; done' sh {} +
           cp docs/manual/user-manual.md dist/user-manual.md
+          # Lets an application's Agent::SpawnDebugger start the Soar Debugger.
+          cp tools/spawn-debugger/SoarJavaDebugger.jar dist/SoarJavaDebugger.jar
           ls -l dist
           for ext in exe dmg deb rpm AppImage; do
             ls dist/*."$ext" >/dev/null 2>&1 || { echo "no .$ext installer in run ${{ steps.run.outputs.id }}" >&2; exit 1; }

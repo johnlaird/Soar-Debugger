@@ -157,6 +157,10 @@ jobs:
             --git https://github.com/Center-for-Integrated-Cognition/Soar-Rust --rev "$REV" \
             --features soar-rust soar-sml
 
+      # The stand-in for the Java debugger's jar that SpawnDebugger runs.
+      - name: Build SoarJavaDebugger.jar
+        run: scripts/build-spawn-jar.sh
+
       - name: SML integration test
         env:
           SOAR_BIN: ${{ github.workspace }}/soar/out/soar

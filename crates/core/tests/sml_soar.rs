@@ -874,3 +874,85 @@ sp {apply*dec (state <s> ^operator <o> ^count <c>) (<o> ^name dec) --> (<s> ^cou
     c.ok("disconnect", json!({"terminateDebuggee": true}));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Sends one SML call on a connection of its own and returns the reply.
+fn raw_sml_call(port: u16, command: &str) -> soar_debugger_core::sml::xml::Element {
+    use soar_debugger_core::sml::xml;
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let msg = xml::call(1, command, false, &[]);
+    s.write_all(&(msg.len() as u32).to_be_bytes()).unwrap();
+    s.write_all(msg.as_bytes()).unwrap();
+    loop {
+        let mut len = [0u8; 4];
+        s.read_exact(&mut len).unwrap();
+        let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+        s.read_exact(&mut body).unwrap();
+        let text = String::from_utf8_lossy(&body).into_owned();
+        if xml::root_attr(&text, "doctype") == Some("response") {
+            return xml::Element::parse(&text).unwrap();
+        }
+    }
+}
+
+/// An application that calls `Agent::SpawnDebugger` waits for a connection
+/// named "java-debugger" whose status is "ready" (what the Soar Java
+/// Debugger sets); the debugger must set the same when it attaches.
+fn answers_as_java_debugger(kernel: soar_debugger_core::launch::LaunchedKernel) {
+    let port = kernel.port;
+    let mut c = Client::new();
+    c.ok("initialize", json!({"adapterID": "soar"}));
+    c.ok("attach", json!({"host": "127.0.0.1", "port": port}));
+    let reply = raw_sml_call(port, "get_connections");
+    let text = format!("{reply:?}");
+    fn find<'a>(
+        e: &'a soar_debugger_core::sml::xml::Element,
+        out: &mut Vec<&'a soar_debugger_core::sml::xml::Element>,
+    ) {
+        if e.name == "connection" {
+            out.push(e);
+        }
+        for k in &e.children {
+            find(k, out);
+        }
+    }
+    let mut connections = Vec::new();
+    find(&reply, &mut connections);
+    assert!(
+        connections
+            .iter()
+            .any(|k| k.attr("name") == Some("java-debugger")
+                && k.attr("status") == Some("ready")
+                && k.attr("agent-status") == Some("ready")),
+        "no ready java-debugger connection: {text}"
+    );
+    c.ok("disconnect", json!({}));
+    drop(kernel);
+}
+
+#[test]
+fn soar_9_6_sees_a_java_debugger() {
+    let Ok(soar) = std::env::var("SOAR_BIN") else {
+        eprintln!("skipped: set SOAR_BIN to a Soar 9.6 `soar` program to run this test");
+        return;
+    };
+    answers_as_java_debugger(
+        soar_debugger_core::launch::LaunchedKernel::start(&soar, None).unwrap(),
+    );
+}
+
+#[test]
+fn soar_rust_sees_a_java_debugger() {
+    let Ok(soar_sml) = std::env::var("SOAR_SML") else {
+        eprintln!("skipped: set SOAR_SML to Soar-Rust's soar-sml program to run this test");
+        return;
+    };
+    answers_as_java_debugger(
+        soar_debugger_core::launch::LaunchedKernel::start_soar_sml(
+            std::path::Path::new(&soar_sml),
+            "soar",
+        )
+        .unwrap(),
+    );
+}
