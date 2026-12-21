@@ -2745,14 +2745,14 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "soar-core"
 version = "0.1.0"
-source = "git+https://github.com/Center-for-Integrated-Cognition/Soar-Rust?rev=185f7e1#185f7e10e8c8f8f8680bb8b954f873ec76be75db"
+source = "git+https://github.com/Center-for-Integrated-Cognition/Soar-Rust?rev=62d9da6#62d9da6adb65efc80fe900a9f8d9256a7e795d4c"
 dependencies = [
  "smallvec",
 ]
 
 [[package]]
 name = "soar-debugger-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "soar-debugger-core",
@@ -2763,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "soar-debugger-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "roxmltree",
  "serde",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "soar-debugger-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "soar-debugger-core",

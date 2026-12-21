@@ -1,6 +1,6 @@
 # Using the Soar Debugger and Soar-Rust with your Soar application
 
-*For developers of Soar applications such as DroneSoar and THOR-Soar. Covers Soar Debugger 0.2.0 and Soar-Rust 0.0.7 (December 2026).*
+*For developers of Soar applications such as DroneSoar and THOR-Soar. Covers Soar Debugger 0.2.1 and Soar-Rust 0.0.8 (December 2026).*
 
 This guide explains how to debug an application's Soar agent with the new Soar Debugger, and how to run the agent on Soar-Rust in place of Soar 9.6 (CSoar). You can do either one alone: the debugger works with CSoar, and Soar-Rust works without the debugger.
 
@@ -21,7 +21,7 @@ This guide explains how to debug an application's Soar agent with the new Soar D
 
 | Setup | Kernel | Change to your application | Debugger | Step back |
 | --- | --- | --- | --- | --- |
-| **A** | CSoar (Soar 9.6), in your application as now | None, if it already creates its kernel with a listener port (the default). | Started by your application's SpawnDebugger (next release), or attach to your application's port | No |
+| **A** | CSoar (Soar 9.6), in your application as now | None, if it already creates its kernel with a listener port (the default). | Started by your application's SpawnDebugger (0.2.1 and later), or attach to your application's port | No |
 | **B** | Soar-Rust's `soar-sml`, a separate program | Connect with `CreateRemoteConnection` instead of creating a kernel (a few lines) | Attach to `soar-sml`'s port | Yes, agent only |
 | **C** | Soar-Rust in-process (Python only) | None: put Soar-Rust's `python` folder on `PYTHONPATH` | Not available | No |
 
@@ -31,9 +31,9 @@ In every setup, the debugger and your application are two SML clients of the sam
 
 ## 2. Installing
 
-### The Soar Debugger 0.2.0
+### The Soar Debugger 0.2.1
 
-Download it from the [Soar Debugger releases page](https://github.com/johnlaird/Soar-Debugger/releases/tag/v0.2.0):
+Download it from the [Soar Debugger releases page](https://github.com/johnlaird/Soar-Debugger/releases/tag/v0.2.1):
 
 | System | File |
 | --- | --- |
@@ -45,9 +45,9 @@ Download it from the [Soar Debugger releases page](https://github.com/johnlaird/
 
 The [user manual](https://github.com/johnlaird/Soar-Debugger/blob/main/docs/manual/user-manual.md) is in the repository and attached to the release as a PDF.
 
-### Soar-Rust 0.0.7
+### Soar-Rust 0.0.8
 
-Soar-Rust builds are in the `releases/` folder of the [Soar-Rust repository](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/tree/main/releases): `soar-rust-0.0.7-windows-x86_64.zip` and `soar-rust-0.0.7-linux-x86_64.tar.gz` (glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9 or newer). There is no macOS build yet. Each unpacks to a `SoarRust` folder:
+Soar-Rust builds are on the [Soar-Rust releases page](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/releases/latest) and in the `releases/` folder of the [Soar-Rust repository](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/tree/main/releases): `soar-rust-0.0.8-windows-x86_64.zip` and `soar-rust-0.0.8-linux-x86_64.tar.gz` (glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9 or newer). There is no macOS build yet. Each unpacks to a `SoarRust` folder:
 
 | File | What it is |
 | --- | --- |
@@ -56,7 +56,7 @@ Soar-Rust builds are in the `releases/` folder of the [Soar-Rust repository](htt
 | `python/` | An in-process Python module with the names of Soar's Python SML interface (setup C) |
 | `README.txt` | How Soar-Rust connects to other programs and how it differs from 9.6.6. Read it. |
 
-Unpack it in a folder whose name mentions Soar (for example `Documents\Soar\soar-rust-0.0.7-windows-x86_64`), or set the environment variable `SOAR_RUST_HOME` to the `SoarRust` folder. Then the debugger's **Start Soar-Rust** button finds it, and picks the newest version when there are several. Windows may warn the first time `soar-sml.exe` runs, because it is not code-signed.
+Unpack it in a folder whose name mentions Soar (for example `Documents\Soar\soar-rust-0.0.8-windows-x86_64`), or set the environment variable `SOAR_RUST_HOME` to the `SoarRust` folder. Then the debugger's **Start Soar-Rust** button finds it, and picks the newest version when there are several. Windows may warn the first time `soar-sml.exe` runs, because it is not code-signed.
 
 There is no libSoar shared library and no Java, C++ or C# client library in Soar-Rust. Applications in those languages keep the SML client library of their Soar 9.6 installation (`sml.jar`, ClientSML) and use it to talk to `soar-sml` over a socket (setup B).
 
@@ -70,7 +70,7 @@ Your application already runs a CSoar kernel. If it creates the kernel with a li
 
 Steps:
 
-If your application calls SpawnDebugger, the next debugger release can be started that way instead: see section 6, and skip these steps.
+If your application calls SpawnDebugger, Soar Debugger 0.2.1 and later can be started that way instead: see section 6, and skip these steps.
 
 1. Turn off your application's SpawnDebugger (see section 6), so it doesn't start the Java debugger and wait for it.
 2. Start your application.
@@ -132,7 +132,7 @@ Soar-Rust's README reports that the protocol is tested with the Java debugger an
 
 ### 4.3 Attach the debugger
 
-Attach to `127.0.0.1` and port 12121, as in setup A. You can attach before or after your application connects; agents created later appear as tabs. The status bar shows the kernel as *Soar-Rust 0.0.7*, and **Step back** and **Back** appear beside the decision timeline.
+Attach to `127.0.0.1` and port 12121, as in setup A. You can attach before or after your application connects; agents created later appear as tabs. The status bar shows the kernel's version, for example *Soar-Rust 0.0.8*, and **Step back** and **Back** appear beside the decision timeline.
 
 To debug an agent without its application (for example, to look at its rules or run it on fixed input), the debugger's **Start Soar-Rust** button starts the newest installed `soar-sml` itself, sources the agent file you choose, and supports checkpoints too. An application can't connect to that kernel, because the debugger picks a free port of its own.
 
@@ -155,7 +155,7 @@ Remove Soar 9.6's own `bin`/`lib` folder from `PYTHONPATH` so the two modules ar
 
 Many applications start the Java debugger with `agent.SpawnDebugger(port)` and then wait until an SML connection named `java-debugger` reports that it is `ready`. SpawnDebugger always runs `java -jar SoarJavaDebugger.jar -remote -port N -agent NAME` (`java.exe` on Windows). It looks for `SoarJavaDebugger.jar` first in the folder your application runs from, then in `SOAR_HOME`, then in the folder of Soar's library, unless you give the jar's path as a second argument.
 
-**With the next debugger release (after 0.2.0), and builds from main now,** SpawnDebugger can start the Soar Debugger with no change to your application:
+**With Soar Debugger 0.2.1 and later,** SpawnDebugger can start the Soar Debugger with no change to your application:
 
 1. Install the Soar Debugger. It comes with a small `SoarJavaDebugger.jar` (3.5 KB), installed next to its program: on Windows `%LOCALAPPDATA%\Soar Debugger\` (`.exe` installer) or `C:\Program Files\Soar Debugger\` (`.msi`); on Linux `/usr/lib/Soar Debugger/`. It is also a download on the releases page.
 2. Copy that jar into the folder your application runs from, so SpawnDebugger finds it before the Java debugger's jar. Or pass its path: `agent.SpawnDebugger(port, "C:/path/to/SoarJavaDebugger.jar")`.
@@ -186,12 +186,12 @@ So stepping back is most useful for looking at the agent's own reasoning (why it
 
 ## 8. Differences between Soar-Rust and Soar 9.6 that matter to applications
 
-Soar-Rust 0.0.7 is a preview, not an official Soar release. On everything compared (Soar's test suite, SoarSuite's agents, task families with and without learning, and a pysoarlib THOR-style program) it makes the same decisions and firings as Soar 9.6.6. What can matter to an application:
+Soar-Rust 0.0.8 is a preview, not an official Soar release. On everything compared (Soar's test suite, SoarSuite's agents, task families with and without learning, and a pysoarlib THOR-style program) it makes the same decisions and firings as Soar 9.6.6. What can matter to an application:
 
 - **Databases.** smem and epmem in memory behave as in 9.6.6. With `database file`, Soar-Rust uses its own file format: it can't open Soar 9.6 `.sqlite` databases, and Soar can't open its files. Move semantic knowledge as text (`smem --add` in a `.soar` file, or `smem --export`).
-- **Two settings default differently:** `chunk merge-justifications on` and `multi-attributes --whole-file on`. Turn both off if you need output identical to 9.6.6.
+- **Four settings default differently:** `chunk merge-justifications on`, `multi-attributes --whole-file on`, and, since 0.0.8, `rete value-joins on` and `levels fast on`. With `rete value-joins` on, rules that fire in the same wave can fire in a different order from 9.6.6, so a random choice among tied operators can come out differently. Turn the first three off if you need output identical to 9.6.6.
 - **Version text.** `version` and `stats` name Soar-Rust, not Soar 9.6.6. The SML protocol version it reports is 9.6.50.
-- **Speed.** Running is usually as fast as 9.6.6 or a little faster; loading large rule sets is about 1.8 times slower. Over a socket (setup B), each SML call costs a round trip, as with any remote kernel.
+- **Speed.** Kernel time is usually about 0.7 to 0.8 of 9.6.6's with the default settings; loading large rule sets is about 1.8 times slower. Over a socket (setup B), each SML call costs a round trip, as with any remote kernel.
 - **Chunk explanations** (`explain`) are not available in Soar-Rust yet, so the debugger's chunk explanation view is empty.
 - **Platforms.** Windows x86-64 and Linux x86-64 only.
 - **Several agents** in one `soar-sml` share one random-number generator, as in 9.6.6; a plain `run` runs every agent, using 9.6.6's run scheduler.
@@ -218,7 +218,7 @@ The full list is in the `README.txt` that comes with each Soar-Rust build. Repor
 
 DroneSoar creates its kernel with `Kernel.CreateKernelInNewThread(12121)` and, when `soar.spawn_debuggers` (in the scenario file) or an entity's `spawn-debugger` is true, calls `agent.SpawnDebugger(12121)` and waits for `java-debugger`.
 
-- **Setup A (CSoar):** with the next debugger release, copy the Soar Debugger's `SoarJavaDebugger.jar` into `Johns-DroneSoar/` (the folder the `.bat` files run from), keep `spawn_debuggers = true`, and start DroneSoar: each spawned debugger attaches to port 12121 and shows its entity's agent. With 0.2.0, set `spawn_debuggers = false` (and any per-entity `spawn-debugger` to false), start DroneSoar with its `.bat` file, then attach the Soar Debugger to `127.0.0.1:12121`.
+- **Setup A (CSoar):** with Soar Debugger 0.2.1 or later, copy the Soar Debugger's `SoarJavaDebugger.jar` into `Johns-DroneSoar/` (the folder the `.bat` files run from), keep `spawn_debuggers = true`, and start DroneSoar: each spawned debugger attaches to port 12121 and shows its entity's agent. With 0.2.0, set `spawn_debuggers = false` (and any per-entity `spawn-debugger` to false), start DroneSoar with its `.bat` file, then attach the Soar Debugger to `127.0.0.1:12121`.
 - **Setup B (Soar-Rust):** start `soar-sml.exe --port 12121` first. In DroneSoar's kernel set-up, replace `Kernel.CreateKernelInNewThread(12121)` with `Kernel.CreateRemoteConnection(true, "localhost", 12121)`. DroneSoar's `SoarConfig` has a commented-out `remote` setting that is a natural place to choose between the two. DroneSoar creates its agents and sources its rules as before. Then attach the debugger to port 12121.
 
 ### THOR-Soar (Python, pysoarlib)
