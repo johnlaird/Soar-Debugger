@@ -1,9 +1,9 @@
 name: CI
 
+# Runs only when started by hand, not on pushes or pull requests. Start it from
+# the Actions tab (Run workflow) to build the installers, on main before a release.
+
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:

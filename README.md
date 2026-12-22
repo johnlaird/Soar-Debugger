@@ -10,7 +10,9 @@ Installers for Windows, Linux (`.deb`, `.rpm`, AppImage) and macOS are on the [R
 
 The [user manual](docs/manual/user-manual.md) is also here in the repository, with a [PDF copy](docs/manual/user-manual.pdf); `scripts/manual-pdf.sh` remakes the PDF after the manual changes.
 
-To publish a new release, run the **Release** workflow from the Actions tab with a version tag (such as `v0.2.0`). It takes the installers from the latest successful CI run on `main` (or a run you name), attaches them and the manual, and uses `docs/releases/<tag>.md` as the release notes.
+CI does not run on pushes or pull requests. To build installers, run the **CI** workflow by hand from the Actions tab; they are attached to the run when it finishes.
+
+To publish a new release, first run **CI** on `main` so the installers hold the latest code, then run the **Release** workflow from the Actions tab with a version tag (such as `v0.2.0`). It takes the installers from the latest successful CI run on `main` (or a run you name), attaches them and the manual, and uses `docs/releases/<tag>.md` as the release notes.
 
 ## Layout
 
@@ -61,7 +63,7 @@ npm run tauri dev      # run the debugger with live reload
 npm run tauri build    # build installers into target/release/bundle
 ```
 
-Checks, as CI runs them on Windows, macOS and Linux:
+Checks to run before merging (CI runs the same ones on Windows, macOS and Linux when started by hand):
 
 ```sh
 cargo fmt --all --check
@@ -78,7 +80,7 @@ The SML adapter is also tested against a real Soar 9.6 kernel. Build Soar's comm
 SOAR_BIN=/path/to/Soar/out/soar cargo test -p soar-debugger-core --test sml_soar
 ```
 
-Without `SOAR_BIN` that test is skipped. CI builds Soar 9.6.5 and runs it.
+Without `SOAR_BIN` that test is skipped. CI, when started by hand, builds Soar 9.6.5 and runs it.
 
 ## Design
 
