@@ -57,7 +57,8 @@ export interface Span {
 
 /**
  * Bars for decisions `from` to `to`: an operator lasts until another line at
- * its depth or above; an impasse substate until a line above it. Bars open
+ * its depth or above, or an impasse under it other than an operator
+ * no-change; an impasse substate until a line above it. Bars open
  * when the window starts come from the goal stack at that point.
  */
 export function spans(stackAtStart: GoalState[], records: DecisionRecord[], from: number, to: number): Span[] {
@@ -103,7 +104,9 @@ export function spans(stackAtStart: GoalState[], records: DecisionRecord[], from
         close(openState, (d) => d <= k, r.decision);
         openOp.set(k, { depth: k, kind: "operator", id: line.id, label: line.name, start: r.decision, end: to + 1 });
       } else {
-        close(openOp, (d) => d < k, r.decision);
+        // Only an operator no-change impasse leaves the state above with
+        // its operator; under a tie or a state no-change none is selected.
+        close(openOp, (d) => d < (line.name === "operator no-change" ? k : k - 1), r.decision);
         close(openState, (d) => d < k, r.decision);
         if (k > 1) {
           openState.set(k, { depth: k, kind: "state", id: line.id, label: line.name, start: r.decision, end: to + 1 });

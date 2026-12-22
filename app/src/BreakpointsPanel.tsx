@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CoreClient } from "./protocol";
 import {
   BREAKPOINT_KINDS,
@@ -21,52 +21,79 @@ function load(): Breakpoint[] {
   }
 }
 
+export interface BreakpointStore {
+  list: Breakpoint[];
+  error: string | null;
+  /** Replaces the whole list in the core, and saves it. */
+  send: (next: Breakpoint[]) => void;
+}
+
 /**
- * Conditional breakpoints (design, "Decision timeline, breakpoints and
- * history"): the core tests them as the trace arrives and stops the run.
- * They are kept between sessions in the app's storage.
+ * The session's breakpoints: handed to the core when a kernel is attached
+ * (`active`), followed for hit counts at every stop (`version`), and kept
+ * between sessions in the app's storage. The Breakpoints panel lists them;
+ * the Rules layout's "Stop on fire" adds and removes rule breakpoints.
  */
-export function BreakpointsPanel({
-  client,
-  version,
-  lastHit,
-  onShowDecision,
-}: {
-  client: CoreClient;
-  /** Changes at every stop, to refresh hit counts. */
-  version: number;
-  lastHit: Hit | null;
-  onShowDecision: (decision: number) => void;
-}) {
+export function useBreakpoints(client: CoreClient, active: boolean, version: number): BreakpointStore {
   const [list, setList] = useState<Breakpoint[]>(load);
-  const [adding, setAdding] = useState<BreakpointCondition["kind"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sent = useRef(false);
-
-  const send = (next: Breakpoint[]) => {
-    client
-      .request<{ breakpoints: Breakpoint[] }>("soar/setBreakpoints", { breakpoints: next })
-      .then((r) => {
-        setList(r.breakpoints);
-        setError(null);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(r.breakpoints));
-      })
-      .catch((e: unknown) => setError(String(e)));
-  };
-
-  // Hand the saved breakpoints to the core once, then follow hit counts.
+  const latest = useRef(list);
   useEffect(() => {
+    latest.current = list;
+  }, [list]);
+
+  const send = useCallback(
+    (next: Breakpoint[]) => {
+      client
+        .request<{ breakpoints: Breakpoint[] }>("soar/setBreakpoints", { breakpoints: next })
+        .then((r) => {
+          setList(r.breakpoints);
+          setError(null);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(r.breakpoints));
+        })
+        .catch((e: unknown) => setError(String(e)));
+    },
+    [client],
+  );
+
+  // Hand the saved breakpoints to the core once per connection, then
+  // follow hit counts.
+  useEffect(() => {
+    if (!active) {
+      sent.current = false;
+      return;
+    }
     if (!sent.current) {
       sent.current = true;
-      send(list);
+      send(latest.current.map((b) => ({ ...b, id: undefined, hits: undefined })));
       return;
     }
     client
       .request<{ breakpoints: Breakpoint[] }>("soar/breakpoints")
       .then((r) => setList(r.breakpoints))
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, version]);
+  }, [client, active, version, send]);
+
+  return { list, error, send };
+}
+
+/**
+ * Conditional breakpoints (design, "Decision timeline, breakpoints and
+ * history"): the core tests them as the trace arrives and stops the run.
+ */
+export function BreakpointsPanel({
+  store,
+  lastHit,
+  onShowDecision,
+}: {
+  store: BreakpointStore;
+  lastHit: Hit | null;
+  onShowDecision: (decision: number) => void;
+}) {
+  const { list, error: sendError, send } = store;
+  const [adding, setAdding] = useState<BreakpointCondition["kind"] | null>(null);
+  const error = sendError;
 
   return (
     <section className="panel breakpoints" aria-label="Breakpoints">

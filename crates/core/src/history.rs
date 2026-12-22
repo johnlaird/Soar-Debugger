@@ -762,6 +762,14 @@ impl History {
                     }];
                 } else {
                     stack.truncate(depth - 1);
+                    // Only an operator no-change impasse leaves the state
+                    // above with its operator: a tie, a conflict or a state
+                    // no-change means none is selected there any more.
+                    if line.name != "operator no-change"
+                        && let Some(above) = stack.last_mut()
+                    {
+                        above.operator = None;
+                    }
                     stack.push(GoalState {
                         id: line.id.clone(),
                         depth: depth as u32,
@@ -1049,7 +1057,9 @@ mod tests {
         assert_eq!(h.records(1, 3).len(), 3);
         let stack = h.stack_at(3);
         assert_eq!(stack.len(), 2);
-        assert_eq!(stack[0].operator.as_ref().unwrap().name, "count");
+        // A state no-change under S1 means its operator is gone.
+        assert!(stack[0].operator.is_none());
+        assert_eq!(h.stack_at(2)[0].operator.as_ref().unwrap().name, "count");
         assert_eq!(stack[1].impasse.as_deref(), Some("state no-change"));
 
         // A stop that agrees with the recording is no gap; one that does

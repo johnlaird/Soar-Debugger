@@ -11,7 +11,7 @@ const rec = (decision: number, lines: DecisionRecord["lines"]): DecisionRecord =
 });
 
 describe("timeline bars", () => {
-  it("ends operators and substates when a line at their depth or above comes", () => {
+  it("ends operators and substates when a line at their depth or above comes, and an operator when a state no-change or tie starts under it", () => {
     const bars = spans(
       [{ id: "S1", depth: 1, operator: { id: "O1", name: "go-to" } }],
       [
@@ -30,7 +30,7 @@ describe("timeline bars", () => {
       "1 go-to 10-11",
       "1 cook-egg 11-19",
       "2 operator no-change 12-19",
-      "2 open 13-17",
+      "2 open 13-15",
       "3 state no-change 15-17",
       "2 put 17-19",
       "1 eat 19-21",

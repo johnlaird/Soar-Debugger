@@ -23,6 +23,8 @@ import {
 } from "./rules";
 import { highlight } from "./soarText";
 import type { Wme } from "./state";
+import type { BreakpointStore } from "./BreakpointsPanel";
+import type { Breakpoint } from "./history";
 
 const VISUAL_SOAR_KEY = "soar-debugger.visualSoar";
 
@@ -38,9 +40,24 @@ interface Props {
   onSelectId: (id: string) => void;
   onLocate: (traceIndex: number) => void;
   onNotice: (text: string) => void;
+  /** The session's breakpoints, for "Stop on fire". */
+  breakpoints: BreakpointStore;
 }
 
-export function RulesView({ client, threadId, version, decision, open, onSelectId, onLocate, onNotice }: Props) {
+export function RulesView({
+  client,
+  threadId,
+  version,
+  decision,
+  open,
+  onSelectId,
+  onLocate,
+  onNotice,
+  breakpoints,
+}: Props) {
+  const stopRules = new Set(
+    breakpoints.list.filter((b) => b.kind === "rule" && b.enabled).map((b) => (b.kind === "rule" ? b.name : "")),
+  );
   const [rules, setRules] = useState<RuleInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<RuleFilter>({ text: "", roles: [], neverFired: false });
@@ -142,6 +159,7 @@ export function RulesView({ client, threadId, version, decision, open, onSelectI
                   onClick={() => setSelected(r.name)}
                   title={r.file ? `${r.file}:${r.line ?? "?"}` : r.kind}
                 >
+                  {stopRules.has(r.name) && <span className="bp-dot" title="Stops the run when it fires" />}
                   <span className="rule-name">{r.name}</span>
                   <span className="count">{r.firings}</span>
                 </div>
@@ -166,6 +184,7 @@ export function RulesView({ client, threadId, version, decision, open, onSelectI
             threadId={threadId}
             detail={detail}
             info={info}
+            breakpoints={breakpoints}
             onSelectId={onSelectId}
             onChanged={(note) => {
               if (note) onNotice(note);
@@ -204,6 +223,7 @@ function RuleBody({
   threadId,
   detail,
   info,
+  breakpoints,
   onSelectId,
   onChanged,
   onError,
@@ -212,6 +232,7 @@ function RuleBody({
   threadId: number;
   detail: RuleDetail;
   info?: RuleInfo;
+  breakpoints: BreakpointStore;
   onSelectId: (id: string) => void;
   onChanged: (note?: string) => void;
   onError: (text: string) => void;
@@ -262,11 +283,23 @@ function RuleBody({
       .catch((e: unknown) => onError(String(e)));
   };
 
+  // "Stop on fire" is a "Rule fires" breakpoint in the Breakpoints panel,
+  // so every breakpoint is in one list and its hits are reported there.
+  const isStop = (b: Breakpoint) => b.kind === "rule" && b.name === detail.name;
+  const stops = breakpoints.list.some((b) => isStop(b) && b.enabled) || detail.breakpoint;
   const toggleBreak = () => {
-    client
-      .request("soar/ruleBreak", { threadId, name: detail.name, enable: !detail.breakpoint })
-      .then(() => onChanged())
-      .catch((e: unknown) => onError(String(e)));
+    if (stops) {
+      breakpoints.send(breakpoints.list.filter((b) => !isStop(b)));
+      // A `production break` set at the prompt goes too.
+      if (detail.breakpoint) {
+        client
+          .request("soar/ruleBreak", { threadId, name: detail.name, enable: false })
+          .then(() => onChanged())
+          .catch((e: unknown) => onError(String(e)));
+      }
+    } else {
+      breakpoints.send([...breakpoints.list, { kind: "rule", name: detail.name, enabled: true }]);
+    }
   };
 
   return (
@@ -286,12 +319,12 @@ function RuleBody({
         </button>
         <button
           type="button"
-          aria-pressed={detail.breakpoint}
-          className={detail.breakpoint ? "on" : ""}
+          aria-pressed={stops}
+          className={stops ? "on" : ""}
           onClick={toggleBreak}
-          title="Stop the run when this rule fires (production break)"
+          title="Stop the run when this rule fires. It is listed with the other breakpoints in the Run layout."
         >
-          {detail.breakpoint ? "Stops on fire" : "Stop on fire"}
+          {stops ? "Stops on fire" : "Stop on fire"}
         </button>
       </div>
       {editing !== null ? (

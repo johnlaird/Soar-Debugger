@@ -27,6 +27,8 @@ interface Props {
   agent: string;
   /** Commands typed now wait for the next stop. */
   running: boolean;
+  /** The kernel is gone: nothing can be entered. */
+  lost?: boolean;
   queued: number;
   onSubmit: (command: string) => void;
   complete: (text: string, column: number) => Promise<CompletionTarget[]>;
@@ -38,7 +40,7 @@ interface Props {
  * history kept across sessions (Up/Down, Ctrl+R to search) and Tab
  * completion of commands, rule names and identifiers.
  */
-export function Prompt({ agent, running, queued, onSubmit, complete }: Props) {
+export function Prompt({ agent, running, lost = false, queued, onSubmit, complete }: Props) {
   const [text, setText] = useState("");
   const [caret, setCaret] = useState(0);
   const [history, setHistory] = useState<string[]>(loadHistory);
@@ -234,7 +236,8 @@ export function Prompt({ agent, running, queued, onSubmit, complete }: Props) {
           value={text}
           spellCheck={false}
           autoComplete="off"
-          placeholder={running ? "Running: commands wait for the next stop" : ""}
+          disabled={lost}
+          placeholder={lost ? "The kernel disconnected" : running ? "Running: commands wait for the next stop" : ""}
           onChange={(e) => {
             historyPos.current = null;
             set(e.target.value, e.target.selectionStart);

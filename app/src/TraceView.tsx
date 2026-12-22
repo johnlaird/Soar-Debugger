@@ -18,6 +18,9 @@ export function setRowHeight(h: number) {
   ROW_HEIGHT = h;
 }
 const OVERSCAN = 60;
+/** Lines are indented by goal depth up to this many levels; deeper ones show a number. */
+export const MAX_INDENT = 8;
+const INDENT = 14;
 
 /** Kind filters, as the watch pane groups them. */
 export const KIND_GROUPS: { key: string; label: string; kinds: TraceKind[] }[] = [
@@ -103,6 +106,8 @@ interface Props {
   extras?: Set<string>;
   /** What is folded (from Settings). */
   foldFlags?: FoldFlags;
+  /** Changes when a command is entered: the view goes to the end to show it. */
+  toEnd?: number;
 }
 
 /**
@@ -122,6 +127,7 @@ export function TraceView({
   onRule,
   extras = DEFAULT_EXTRAS,
   foldFlags = FOLD_DEFAULT,
+  toEnd = 0,
 }: Props) {
   // The agent's watch settings, as the core last reported them.
   const [watch, setWatch] = useState<WatchSettings | null>(null);
@@ -157,6 +163,10 @@ export function TraceView({
   const [height, setHeight] = useState(600);
   const [scrollTop, setScrollTop] = useState(0);
   const follow = useRef(true);
+  // Whether the end of the trace is in view, for the Latest button.
+  const [atEnd, setAtEnd] = useState(true);
+  // Lines that arrived while the end was out of view.
+  const [seenTotal, setSeenTotal] = useState(0);
   const pendingRow = useRef<number | null>(null);
   const [total, setTotal] = useState(0);
   const [rows, setRows] = useState<Map<number, TraceRow>>(new Map());
@@ -246,6 +256,7 @@ export function TraceView({
     if (!el) return;
     setScrollTop(el.scrollTop);
     follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - ROW_HEIGHT;
+    setAtEnd(follow.current);
     const first = Math.floor(el.scrollTop / ROW_HEIGHT);
     const missing = !rows.has(first) || !rows.has(Math.min(total - 1, first + visibleCount));
     if (missing) void fetchWindow(first);
@@ -253,9 +264,30 @@ export function TraceView({
 
   const scrollToRow = (row: number, refetch: boolean) => {
     follow.current = false;
+    setAtEnd(false);
     pendingRow.current = row;
     if (refetch) void fetchWindow(row - Math.floor(visibleCount / 2));
   };
+
+  const goToEnd = useCallback(() => {
+    follow.current = true;
+    pendingRow.current = null;
+    setAtEnd(true);
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    void fetchWindow(undefined);
+  }, [fetchWindow]);
+
+  // A command was entered: show its echo and output, wherever the view was.
+  const seenToEnd = useRef(toEnd);
+  useEffect(() => {
+    if (toEnd === seenToEnd.current) return;
+    seenToEnd.current = toEnd;
+    goToEnd();
+  }, [toEnd, goToEnd]);
+
+  // Count from here the lines that arrive while the end is out of view.
+  if (atEnd && seenTotal !== total) setSeenTotal(total);
 
   // Scroll to a line another view asked for (a state's start).
   useEffect(() => {
@@ -428,6 +460,11 @@ export function TraceView({
           ))}
         </div>
       </div>
+      {!atEnd && (
+        <button type="button" className="trace-latest" title="Go to the end of the trace" onClick={goToEnd}>
+          ↓ Latest{total > seenTotal ? ` · ${(total - seenTotal).toLocaleString()} new line${total - seenTotal === 1 ? "" : "s"}` : ""}
+        </button>
+      )}
       {tip && (
         <pre className="tooltip" style={{ left: tip.x + 12, top: tip.y + 12 }}>
           {tip.text}
@@ -516,7 +553,7 @@ function TraceLine({
   return (
     <div
       className={`line k-${row.kind}${isHit ? " hit" : ""}`}
-      style={{ top, paddingLeft: 4 + row.level * 14 }}
+      style={{ top, paddingLeft: 4 + Math.min(row.level, MAX_INDENT) * INDENT }}
       title={more.length > 0 ? row.text : undefined}
       data-index={row.index}
     >
@@ -532,6 +569,11 @@ function TraceLine({
         </button>
       ) : (
         <span className="fold" />
+      )}
+      {row.level > MAX_INDENT && (
+        <span className="deep" title={`${row.level} levels down; lines are indented for the first ${MAX_INDENT} only`}>
+          {row.level}›
+        </span>
       )}
       <span className="prefix">{prefix}</span>
       {body}

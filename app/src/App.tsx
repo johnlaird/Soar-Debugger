@@ -25,7 +25,7 @@ import { RulesView } from "./RulesView";
 import { GoalStack, Inspector } from "./StateViews";
 import { WmIndex, type Selection, type WmView } from "./state";
 import { Timeline } from "./Timeline";
-import { BreakpointsPanel } from "./BreakpointsPanel";
+import { BreakpointsPanel, useBreakpoints } from "./BreakpointsPanel";
 import type { DecisionRecord, Hit } from "./history";
 
 interface Connected {
@@ -63,6 +63,16 @@ export function App({ transport }: { transport: Transport }) {
   const [phases, setPhases] = useState<Record<string, string>>({});
   const [versions, setVersions] = useState<Record<number, number>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  // The kernel went away by itself (it crashed, or its program closed): the
+  // window stays, so the trace and the last state can still be read.
+  const [lost, setLost] = useState<string | null>(null);
+  const lastOutput = useRef("");
+  const leaving = useRef(false);
+  const [lastConnect, setLastConnect] = useState<ConnectRequest | null>(null);
+  // A step that cannot be undone, waiting for a yes.
+  const [confirm, setConfirm] = useState<{ text: string; label: string; run: () => void } | null>(null);
+  // Changes when a command is entered, so the trace shows its output.
+  const [toEnd, setToEnd] = useState(0);
   const queue = useRef<{ threadId: number; command: string }[]>([]);
   const [queued, setQueued] = useState(0);
   const [runCount, setRunCount] = useState("10");
@@ -215,13 +225,18 @@ export function App({ transport }: { transport: Transport }) {
           void refreshThreads();
           break;
         case "terminated":
-          setConnected(null);
           setRunning(false);
-          setThreads([]);
-          setCurrent(null);
+          if (leaving.current) {
+            setConnected(null);
+            setThreads([]);
+            setCurrent(null);
+          } else {
+            setLost(lastOutput.current.replace(/^Kernel disconnected: /, "") || "the kernel closed the connection");
+          }
           break;
         case "output":
-          setNotice(String(body.output ?? "").trim());
+          lastOutput.current = String(body.output ?? "").trim();
+          setNotice(lastOutput.current);
           break;
         case "capabilities": {
           const caps = body.capabilities as { supportsStepBack?: boolean } | undefined;
@@ -261,7 +276,7 @@ export function App({ transport }: { transport: Transport }) {
   // Read working memory when the agent stops or a command may have changed it.
   const attached = connected !== null;
   useEffect(() => {
-    if (!attached || current === null || running) return;
+    if (!attached || current === null || running || lost !== null) return;
     let cancelled = false;
     const args =
       viewing !== null
@@ -278,7 +293,7 @@ export function App({ transport }: { transport: Transport }) {
     return () => {
       cancelled = true;
     };
-  }, [client, attached, current, running, stateTick, viewing, marksPerDecision]);
+  }, [client, attached, current, running, lost, stateTick, viewing, marksPerDecision]);
 
   // A new agent tab starts with nothing selected.
   const [selectionAgent, setSelectionAgent] = useState(current);
@@ -290,7 +305,13 @@ export function App({ transport }: { transport: Transport }) {
   }
 
   /** Connects; `agent` names the agent to show first, if it exists. */
-  const connect = async ({ command, args }: ConnectRequest, agent?: string | null) => {
+  const connect = async (request: ConnectRequest, agent?: string | null) => {
+    const { command, args } = request;
+    setLastConnect(request);
+    leaving.current = false;
+    lastOutput.current = "";
+    setLost(null);
+    setConfirm(null);
     setConnecting(true);
     setConnectError(null);
     stepBackRef.current = false;
@@ -339,7 +360,10 @@ export function App({ transport }: { transport: Transport }) {
   }, [coreVersion, connected]);
 
   const disconnect = async () => {
+    leaving.current = true;
     await client.request("disconnect", { terminateDebuggee: true }).catch(() => {});
+    setLost(null);
+    setConfirm(null);
     setConnected(null);
     setThreads([]);
     setCurrent(null);
@@ -349,6 +373,7 @@ export function App({ transport }: { transport: Transport }) {
   const runCommand = useCallback(
     (command: string) => {
       if (current === null) return;
+      setToEnd((n) => n + 1);
       if (running && !isStopCommand(command)) {
         queue.current.push({ threadId: current, command });
         setQueued(queue.current.length);
@@ -411,6 +436,45 @@ export function App({ transport }: { transport: Transport }) {
     }
   };
 
+  // One list of breakpoints, shown in the Breakpoints panel and set from
+  // the Rules layout's "Stop on fire".
+  const breakpoints = useBreakpoints(client, connected !== null && current !== null && lost === null, stateTick.n);
+
+  // Typing goes to the prompt. A toolbar button that was clicked does not
+  // keep the keyboard, or the next space or Enter would press it again.
+  useEffect(() => {
+    const prompt = () => {
+      const p = document.getElementById("command");
+      return p instanceof HTMLTextAreaElement && p.offsetParent !== null && !p.disabled ? p : null;
+    };
+    const editable = (el: Element | null) =>
+      el instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === " ") return;
+      if (editable(document.activeElement)) return;
+      prompt()?.focus();
+    };
+    const onClick = (e: MouseEvent) => {
+      // A click made with the keyboard leaves the keyboard where it is.
+      if (e.detail === 0 || !(e.target instanceof Element)) return;
+      const button = e.target.closest("button");
+      if (!button?.closest(".command-bar, .toolbar, .timeline-panel .panel-head")) return;
+      window.setTimeout(() => {
+        const at = document.activeElement;
+        if (at !== button && at !== document.body) return;
+        const p = prompt();
+        if (p) p.focus();
+        else button.blur();
+      }, 0);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("click", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("click", onClick);
+    };
+  }, []);
+
   if (!connected) {
     return (
       <div className="window disconnected">
@@ -437,7 +501,29 @@ export function App({ transport }: { transport: Transport }) {
     setViewing(null);
     void run("soar/rerunTo", { decision: d });
   };
-  const canStepBack = connected.stepBack === true;
+  const canStepBack = connected.stepBack === true && lost === null;
+  /** Nothing can be asked of the kernel: it is running, or gone. */
+  const busy = running || lost !== null;
+  // Back to the latest earlier breakpoint hit. With none, it would go to
+  // the earliest decision kept and drop the rest of the run, so it asks.
+  const goBack = async () => {
+    try {
+      const t = await client.request<{ decision: number; breakpoint: boolean; now: number }>("soar/backTarget", {
+        threadId: current,
+      });
+      if (t.breakpoint) {
+        void run("reverseContinue");
+        return;
+      }
+      setConfirm({
+        text: `There is no earlier breakpoint hit. Go back to decision ${t.decision.toLocaleString()}? Decisions ${(t.decision + 1).toLocaleString()} to ${t.now.toLocaleString()} leave the timeline and cannot be brought back.`,
+        label: `Go back to decision ${t.decision.toLocaleString()}`,
+        run: () => void run("reverseContinue"),
+      });
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
   const restoreTo = (d: number) => {
     setViewing(null);
     void run("soar/restoreTo", { decision: d });
@@ -519,7 +605,7 @@ export function App({ transport }: { transport: Transport }) {
         {connected.checkpoints && (
           <button
             type="button"
-            disabled={running}
+            disabled={busy}
             title="Save this agent as it is now to a file, to resume from it in a later run (start page: Resume from a checkpoint)"
             onClick={() => void saveCheckpoint()}
           >
@@ -529,11 +615,51 @@ export function App({ transport }: { transport: Transport }) {
         <span className="decision">Decision {decision ?? "–"}</span>
         <span className="status" role="status" title={notice ?? undefined}>
           <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
-          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
+          {lost !== null ? "Kernel disconnected" : running ? "Running" : "Stopped"} · {connected.kernel} · core{" "}
+          {coreVersion}
         </span>
         <button type="button" onClick={() => void disconnect()}>
-          Disconnect
+          {lost !== null ? "Back to start" : "Disconnect"}
         </button>
+        {lost !== null && (
+          <div className="banner lost" role="alert">
+            <span>
+              <strong>The kernel disconnected:</strong> {lost}. The trace, the timeline and the last working memory
+              are kept here to read; nothing more can be run.
+            </span>
+            {lastConnect?.command === "launch" && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void disconnect().then(() => connect(lastConnect))}
+              >
+                Start it again
+              </button>
+            )}
+            <button type="button" onClick={() => void disconnect()}>
+              Back to start
+            </button>
+          </div>
+        )}
+        {confirm && (
+          <div className="banner confirm" role="alertdialog" aria-label="Confirm">
+            <span>{confirm.text}</span>
+            <button
+              type="button"
+              className="primary"
+              autoFocus
+              onClick={() => {
+                setConfirm(null);
+                confirm.run();
+              }}
+            >
+              {confirm.label}
+            </button>
+            <button type="button" onClick={() => setConfirm(null)}>
+              Cancel
+            </button>
+          </div>
+        )}
       </header>
 
       {/* The commands: between the middle panes and the decision timeline. */}
@@ -541,33 +667,33 @@ export function App({ transport }: { transport: Transport }) {
         <div className="run-controls" role="group" aria-label="Run controls">
           <button
             type="button"
-            disabled={running}
+            disabled={busy}
             onClick={() => runCommand("init-soar")}
             title="init-soar: reinitialize the agent"
           >
             init-soar
           </button>
-          <button type="button" disabled={running} onClick={() => void run("stepIn")} title="Run one phase">
+          <button type="button" disabled={busy} onClick={() => void run("stepIn")} title="Run one phase">
             Phase
           </button>
-          <button type="button" disabled={running} onClick={() => void run("next")} title="Run one decision">
+          <button type="button" disabled={busy} onClick={() => void run("next")} title="Run one decision">
             Decision
           </button>
           <button
             type="button"
-            disabled={running}
+            disabled={busy}
             onClick={() => void run("continue")}
             title="Run until a breakpoint, a halt or Stop"
           >
             Run
           </button>
-          <button type="button" disabled={!running} onClick={() => void run("pause")}>
+          <button type="button" disabled={!running} onClick={() => void run("pause")} title="Stop the run">
             Stop
           </button>
           <span className="run-n">
             <button
               type="button"
-              disabled={running}
+              disabled={busy}
               onClick={() => void run("soar/run", { unit: "decision", count: nRuns })}
             >
               Run {nRuns}
@@ -583,6 +709,7 @@ export function App({ transport }: { transport: Transport }) {
             type="button"
             className="fast-toggle"
             aria-pressed={fast}
+            disabled={lost !== null}
             onClick={() => void toggleFast()}
             title={
               fast
@@ -653,7 +780,7 @@ export function App({ transport }: { transport: Transport }) {
             {canStepBack ? (
               <button
                 type="button"
-                disabled={running}
+                disabled={busy}
                 title="Restore the agent to the end of this decision; running on continues from here"
                 onClick={() => restoreTo(viewing)}
               >
@@ -662,7 +789,7 @@ export function App({ transport }: { transport: Transport }) {
             ) : (
               <button
                 type="button"
-                disabled={running}
+                disabled={busy}
                 title="init-soar, then run to this decision: exact only if the environment is deterministic"
                 onClick={() => rerunTo(viewing)}
               >
@@ -686,8 +813,16 @@ export function App({ transport }: { transport: Transport }) {
               locate={locate}
               extras={traceExtras}
               foldFlags={settings.fold}
+              toEnd={toEnd}
             />
-            <Prompt agent={agent.name} running={running} queued={queued} onSubmit={runCommand} complete={complete} />
+            <Prompt
+              agent={agent.name}
+              running={running}
+              lost={lost !== null}
+              queued={queued}
+              onSubmit={runCommand}
+              complete={complete}
+            />
           </>
         ) : (
           <p className="muted panel">The kernel has no agents. Create one with +.</p>
@@ -727,15 +862,15 @@ export function App({ transport }: { transport: Transport }) {
                   <>
                     <button
                       type="button"
-                      disabled={running || !decision}
-                      onClick={() => void run("reverseContinue")}
-                      title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
+                      disabled={busy || !decision}
+                      onClick={() => void goBack()}
+                      title="Back to the latest earlier breakpoint hit. With no earlier hit it offers to go back as far as the snapshots go, and asks first."
                     >
                       ◀◀ Back
                     </button>
                     <button
                       type="button"
-                      disabled={running || !decision}
+                      disabled={busy || !decision}
                       onClick={() => void run("stepBack")}
                       title="Put the agent back one decision; running on continues from there"
                     >
@@ -757,8 +892,7 @@ export function App({ transport }: { transport: Transport }) {
               fast={fast}
             />
             <BreakpointsPanel
-              client={client}
-              version={stateTick.n}
+              store={breakpoints}
               lastHit={lastHit}
               onShowDecision={(d) => lookBack(d === decision ? null : d)}
             />
@@ -785,6 +919,7 @@ export function App({ transport }: { transport: Transport }) {
                 setLayout("debug");
               }}
               onNotice={setNotice}
+              breakpoints={breakpoints}
             />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>

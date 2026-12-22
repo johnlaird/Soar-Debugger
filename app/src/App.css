@@ -2338,3 +2338,90 @@ textarea:focus-visible {
   gap: 2px;
   color: #57606a;
 }
+
+/* ---- Human-factors review, findings 1 to 7 ---- */
+
+/* A row across the toolbar: the kernel went away, or a step asks first. */
+.toolbar .banner {
+  flex: 0 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+
+.toolbar .banner span {
+  flex: 1;
+}
+
+.toolbar .banner.lost {
+  background: #ffebe9;
+  border: 1px solid #cf222e;
+}
+
+.toolbar .banner.confirm {
+  background: #fff8c5;
+  border: 1px solid #d4a72c;
+}
+
+/* Deep lines keep a fixed indent and say how deep they are. */
+.trace .line .deep,
+.goal-stack .deep {
+  color: #57606a;
+  font-size: calc(10 / 13 * 1rem);
+  margin-right: 4px;
+}
+
+.trace-view {
+  position: relative;
+}
+
+.trace-latest {
+  position: absolute;
+  right: 22px;
+  bottom: 10px;
+  z-index: 3;
+  border-radius: 12px;
+  padding: 2px 10px;
+  background: #0969da;
+  border-color: #0969da;
+  color: #fff;
+}
+
+.goal-stack h2 .count {
+  font-weight: normal;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.goal-stack h2 button.link {
+  float: right;
+  border: none;
+  padding: 0;
+  color: #0969da;
+  font-size: calc(11 / 13 * 1rem);
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+
+.goal-stack li.run a {
+  color: #9a6700;
+  cursor: pointer;
+}
+
+.timeline-panel .deeper {
+  color: #9a6700;
+  font-size: calc(11 / 13 * 1rem);
+}
+
+.rule-item .bp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cf222e;
+  flex: none;
+  margin-right: 4px;
+}

@@ -6,6 +6,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CoreClient } from "./protocol";
 import { RuleMatches } from "./RuleMatches";
 import {
+  FOLD_RUN,
+  foldStack,
+  type StackRow,
   isIdentifier,
   matchPattern,
   parsePattern,
@@ -38,6 +41,9 @@ function Value({ value, selected, onSelect }: { value: string; selected?: string
 
 // ---- Goal stack ----
 
+/** States are indented by depth up to this many levels. */
+const STACK_INDENT_LEVELS = 8;
+
 export function GoalStack({
   index,
   selection,
@@ -50,52 +56,89 @@ export function GoalStack({
   /** Shows a trace line. */
   onLocate: (traceIndex: number) => void;
 }) {
+  // Long runs of the same impasse fold to one line until opened.
+  const [openRuns, setOpenRuns] = useState(false);
+  const stack = index?.view.stack ?? [];
+  const rows: StackRow[] = openRuns ? stack.map((state) => ({ kind: "state", state })) : foldStack(stack, selection.id);
+  const folded = rows.some((r) => r.kind === "run");
+  // Each level is indented a little, up to a limit; deeper ones show their depth.
+  const indent = (depth: number) => Math.min(depth - 1, STACK_INDENT_LEVELS) * 10;
   return (
     <section className="panel goal-stack" aria-label="State stack">
-      <h2>State stack</h2>
+      <h2>
+        State stack
+        {stack.length > 1 && <span className="muted count"> {stack.length} states</span>}
+        {(folded || openRuns) && stack.length >= FOLD_RUN && (
+          <button type="button" className="link" onClick={() => setOpenRuns((o) => !o)}>
+            {openRuns ? "fold repeats" : "show all"}
+          </button>
+        )}
+      </h2>
       {!index ? (
         <p className="muted">Stopped agents show their states here.</p>
       ) : (
         <ol>
-          {index.view.stack.map((s) => (
-            <li
-              key={s.id}
-              className={selection.id === s.id ? "current" : undefined}
-              style={{ paddingLeft: (s.depth - 1) * 12 }}
-            >
-              <a
-                className="state-tag"
-                title={
-                  s.startDecision !== undefined
-                    ? `Started at decision ${s.startDecision}: click to show it in the trace`
-                    : undefined
-                }
-                onClick={() => s.traceIndex !== undefined && onLocate(s.traceIndex)}
-              >
-                S:
-              </a>{" "}
-              <IdLink id={s.id} selected={selection.id} onSelect={onSelect} />
-              {s.impasse && <span className="impasse"> {s.impasse}</span>}
-              {s.operator && (
-                <div className="operator" style={{ paddingLeft: 12 }}>
-                  O:{" "}
+          {rows.map((row) => {
+            if (row.kind === "run") {
+              const first = row.states[0]!;
+              const last = row.states[row.states.length - 1]!;
+              return (
+                <li key={`run-${first.id}`} className="run" style={{ paddingLeft: indent(first.depth) }}>
                   <a
-                    className={`id${selection.id === s.operator.id ? " selected" : ""}`}
-                    title="Show its preferences"
-                    onClick={() => onSelect({ id: s.operator!.id, prefState: s.id })}
+                    title={`${first.id} to ${last.id} (depths ${first.depth} to ${last.depth}): click to show them all`}
+                    onClick={() => setOpenRuns(true)}
                   >
-                    {s.operator.id}
-                  </a>{" "}
-                  ({s.operator.name})
-                </div>
-              )}
-              {!s.operator && (
-                <div className="operator muted" style={{ paddingLeft: 12 }}>
-                  <a onClick={() => onSelect({ prefState: s.id, id: selection.id })}>no operator</a>
-                </div>
-              )}
-            </li>
-          ))}
+                    ⋮ {row.states.length} more × {row.impasse}
+                  </a>
+                </li>
+              );
+            }
+            const s = row.state;
+            return (
+              <li
+                key={s.id}
+                className={selection.id === s.id ? "current" : undefined}
+                style={{ paddingLeft: indent(s.depth) }}
+              >
+                {s.depth - 1 > STACK_INDENT_LEVELS && (
+                  <span className="deep" title={`Depth ${s.depth}`}>
+                    {s.depth}›
+                  </span>
+                )}
+                <a
+                  className="state-tag"
+                  title={
+                    s.startDecision !== undefined
+                      ? `Started at decision ${s.startDecision}: click to show it in the trace`
+                      : undefined
+                  }
+                  onClick={() => s.traceIndex !== undefined && onLocate(s.traceIndex)}
+                >
+                  S:
+                </a>{" "}
+                <IdLink id={s.id} selected={selection.id} onSelect={onSelect} />
+                {s.impasse && <span className="impasse"> {s.impasse}</span>}
+                {s.operator && (
+                  <div className="operator" style={{ paddingLeft: 12 }}>
+                    O:{" "}
+                    <a
+                      className={`id${selection.id === s.operator.id ? " selected" : ""}`}
+                      title="Show its preferences"
+                      onClick={() => onSelect({ id: s.operator!.id, prefState: s.id })}
+                    >
+                      {s.operator.id}
+                    </a>{" "}
+                    ({s.operator.name})
+                  </div>
+                )}
+                {!s.operator && (
+                  <div className="operator muted" style={{ paddingLeft: 12 }}>
+                    <a onClick={() => onSelect({ prefState: s.id, id: selection.id })}>no operator</a>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ol>
       )}
     </section>

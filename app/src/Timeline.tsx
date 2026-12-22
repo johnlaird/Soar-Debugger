@@ -162,10 +162,8 @@ export function Timeline({
 
   // Lanes once shown stay, so the timeline keeps its height as it scrolls.
   const [lanesSeen, setLanesSeen] = useState({ depth: 1, memory: false });
-  const deepest = Math.min(
-    MAX_LANES,
-    bars.reduce((d, b) => Math.max(d, b.depth), lanesSeen.depth),
-  );
+  const trueDepth = bars.reduce((d, b) => Math.max(d, b.depth), 1);
+  const deepest = Math.min(MAX_LANES, Math.max(trueDepth, lanesSeen.depth));
   const lanes = Array.from({ length: deepest }, (_, i) => i + 1);
   const outputY = AXIS + deepest * LANE;
   // A memory lane (stage 5) when semantic or episodic memory was used.
@@ -220,6 +218,11 @@ export function Timeline({
           </span>
         )}
         {!(view && view.records.length > 0) && <span className="muted range">nothing recorded yet</span>}
+        {trueDepth > MAX_LANES && (
+          <span className="deeper" title={`Only the top ${MAX_LANES} levels have lanes`}>
+            {trueDepth - MAX_LANES} deeper level{trueDepth - MAX_LANES === 1 ? "" : "s"} not drawn
+          </span>
+        )}
         <span className="head-label">Display</span>
         <select
           aria-label="Decisions shown"
@@ -289,7 +292,10 @@ export function Timeline({
               </text>
               {lanes.map((d) => (
                 <text key={d} x={4} y={AXIS + (d - 1) * LANE + 15} className="lane-label">
-                  {d === 1 ? "top" : `depth ${d}`}
+                  {d === 1 ? "top" : d === MAX_LANES && trueDepth > MAX_LANES ? `depth ${d}+` : `depth ${d}`}
+                  {d === MAX_LANES && trueDepth > MAX_LANES && (
+                    <title>{`The stack goes ${trueDepth} deep here; levels below ${MAX_LANES} are not drawn`}</title>
+                  )}
                 </text>
               ))}
               <text x={4} y={outputY + 15} className="lane-label">
