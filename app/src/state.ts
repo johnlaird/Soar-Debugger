@@ -95,6 +95,22 @@ export class WmIndex {
     return this.byId.has(id);
   }
 
+  /** Whether an identifier is in working memory, even with no WMEs of its own. */
+  present(id: string): boolean {
+    return this.has(id) || this.view.wmes.some((w) => w.value === id && !w.acceptable);
+  }
+
+  /** The identifiers that point to one, each with the WMEs that do. */
+  parents(id: string): { id: string; wmes: Wme[] }[] {
+    const out: { id: string; wmes: Wme[] }[] = [];
+    for (const [parent, list] of this.byId) {
+      if (parent === id) continue;
+      const wmes = list.filter((w) => w.value === id && !w.acceptable);
+      if (wmes.length > 0) out.push({ id: parent, wmes });
+    }
+    return out;
+  }
+
   /** The deepest state, where the inspector starts. */
   bottomState(): string | undefined {
     return this.view.stack[this.view.stack.length - 1]?.id;
