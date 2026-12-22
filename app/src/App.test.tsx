@@ -546,6 +546,41 @@ describe("App", () => {
     expect(screen.queryByRole("region", { name: "Watch" })).toBeNull();
   });
 
+  it("saves the Settings choices and uses them in the next session", async () => {
+    const core = await attached();
+    // Nothing is sent to an agent when new agents start at Soar's own level.
+    expect(evaluated(core)).toEqual([]);
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Also show" })).getByLabelText("Print"));
+    fireEvent.click(within(screen.getByRole("region", { name: "Fold" })).getByLabelText("Substates"));
+    const depth = screen.getByLabelText(/Print depth/) as HTMLSelectElement;
+    expect(depth.value).toBe("2");
+    fireEvent.change(depth, { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText(/New agents start at/), { target: { value: "3" } });
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem("soar-debugger.settings")!)).toEqual({
+        alsoShow: ["messages", "commands"],
+        fold: { substates: true, decisions: false, phases: false, firings: false },
+        printDepth: 3,
+        startupWatch: 3,
+      }),
+    );
+    // The agent already there keeps its level.
+    expect(evaluated(core)).toEqual([]);
+
+    cleanup();
+    const next = await attached();
+    await waitFor(() => expect(evaluated(next)).toEqual(["watch 3"]));
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    expect((screen.getByLabelText(/Print depth/) as HTMLSelectElement).value).toBe("3");
+    expect(
+      (within(screen.getByRole("region", { name: "Fold" })).getByLabelText("Substates") as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(
+      (within(screen.getByRole("region", { name: "Also show" })).getByLabelText("Print") as HTMLInputElement).checked,
+    ).toBe(false);
+  });
+
   it("resizes the Run layout's panes with the bars between them", async () => {
     await attached();
     const left = screen.getByRole("separator", { name: "Resize the left pane" });
@@ -711,6 +746,31 @@ describe("App", () => {
     const sent = core.requests.filter((r) => r.command === "soar/setBreakpoints").pop()!;
     expect((sent.arguments as { breakpoints: { name: string }[] }).breakpoints[0]?.name).toBe("go-to");
     expect(localStorage.getItem("soar-debugger.breakpoints")).toContain("go-to");
+  });
+
+  it("scrolls a run longer than the timeline instead of squeezing it", async () => {
+    await attached();
+    const timeline = screen.getByRole("region", { name: "Decision timeline" });
+    fireEvent.change(within(timeline).getByLabelText("Decisions shown"), { target: { value: "20" } });
+    for (let d = 1; d <= 30; d++) {
+      fireEvent.click(screen.getByRole("button", { name: "Decision" }));
+      await screen.findByText(`Decision ${d}`);
+    }
+    const bars = () => [...timeline.querySelectorAll(".bar-op title")].map((t) => t.textContent);
+    // The latest 20 (and the one at the edge), with room to scroll to the others.
+    await waitFor(() => expect(bars().at(-1)).toContain("O30"));
+    expect(bars().length).toBeLessThanOrEqual(21);
+    expect(within(timeline).queryByRole("button", { name: "Latest" })).toBeNull();
+    const plot = timeline.querySelector(".timeline-plot") as HTMLElement;
+    const track = timeline.querySelector(".timeline-track") as HTMLElement;
+    expect(parseFloat(track.style.width)).toBeGreaterThan(200);
+    // jsdom has no layout; 200 is the timeline's least width.
+    Object.defineProperty(plot, "clientWidth", { value: 200 });
+    plot.scrollLeft = 0;
+    fireEvent.scroll(plot);
+    await waitFor(() => expect(bars()[0]).toContain("O1)"));
+    fireEvent.click(within(timeline).getByRole("button", { name: "Latest" }));
+    await waitFor(() => expect(bars().at(-1)).toContain("O30"));
   });
 
   it("turns Fast Execution on and off from the run controls", async () => {

@@ -5,8 +5,9 @@ import { AppearanceMenu } from "./AppearanceMenu";
 import { DEFAULT_APPEARANCE, applyAppearance, loadAppearance } from "./appearance";
 import { ConnectPanel, type ConnectRequest } from "./ConnectPanel";
 import { Prompt } from "./Prompt";
-import { EXTRA_DEFAULT, FOLD_DEFAULT, type FoldFlags, TraceView } from "./TraceView";
+import { TraceView, watchLevel } from "./TraceView";
 import { SettingsView } from "./SettingsView";
+import { DEFAULT_SETTINGS, SOAR_WATCH, type Settings, loadSettings, writeStored } from "./settings";
 import { Splitter, usePaneSizes } from "./Splitter";
 import {
   CoreClient,
@@ -14,6 +15,7 @@ import {
   type CompletionTarget,
   type DapEvent,
   type ThreadInfo,
+  type TraceWindow,
   type Transport,
 } from "./protocol";
 import { isStopCommand } from "./soarText";
@@ -72,9 +74,20 @@ export function App({ transport }: { transport: Transport }) {
   const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
   // Stage 3: the rules layout, and a rule to open in it.
   const [layout, setLayout] = useState<"debug" | "rules" | "memories" | "datamap" | "settings">("debug");
-  // Settings layout: what the trace shows besides the watch settings, and folds.
-  const [traceExtras, setTraceExtras] = useState<Set<string>>(() => new Set(EXTRA_DEFAULT));
-  const [traceFold, setTraceFold] = useState<FoldFlags>(FOLD_DEFAULT);
+  // The Settings layout's choices, kept in the configuration file.
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  useEffect(() => {
+    void loadSettings().then((s) => {
+      setSettings(s);
+      setSettingsLoaded(true);
+    });
+  }, []);
+  const changeSettings = useCallback((patch: Partial<Settings>) => {
+    setSettings((s) => ({ ...s, ...patch }));
+    void writeStored(patch);
+  }, []);
+  const traceExtras = useMemo(() => new Set(settings.alsoShow), [settings.alsoShow]);
   // The Run layout's pane sizes, changed by dragging the bars between panes.
   const [paneSizes, setPaneSizes, resetPaneSizes] = usePaneSizes();
   const [openRule, setOpenRule] = useState<{ name: string; n: number } | undefined>(undefined);
@@ -126,6 +139,31 @@ export function App({ transport }: { transport: Transport }) {
     },
     [client, bump, bumpState],
   );
+
+  // New agents start at the watch level chosen in Settings. One that is not
+  // at Soar's own level was set by its files, and is left alone.
+  const watchSeen = useRef(new Set<number>());
+  const { startupWatch } = settings;
+  useEffect(() => {
+    if (!settingsLoaded || running) return;
+    const start = async (threadId: number) => {
+      // The core reads a new agent's watch settings shortly after it appears.
+      for (let i = 0; i < 20; i++) {
+        const { userTrace } = await client.request<TraceWindow>("soar/trace", { threadId, count: 0 });
+        if (userTrace) {
+          if (watchLevel(userTrace) === SOAR_WATCH) execute(threadId, `watch ${startupWatch}`);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    };
+    for (const { id } of threads) {
+      if (watchSeen.current.has(id)) continue;
+      watchSeen.current.add(id);
+      // A failure means the agent is gone.
+      if (startupWatch !== SOAR_WATCH) start(id).catch(() => {});
+    }
+  }, [client, threads, running, settingsLoaded, startupWatch, execute]);
 
   // Commands typed during a run go out at the next stop.
   const flushQueue = useCallback(() => {
@@ -265,6 +303,7 @@ export function App({ transport }: { transport: Transport }) {
           checkpoint?: { threadId: number; decision: number; warnings: string[] };
         };
       }>(command, args);
+      watchSeen.current.clear();
       setConnected({ kernel: r.soar.kernel, stepBack: stepBackRef.current, checkpoints: r.soar.checkpoints === true });
       setThreads(r.soar.threads);
       const named = agent ? r.soar.threads.find((t) => t.name === agent) : undefined;
@@ -293,10 +332,7 @@ export function App({ transport }: { transport: Transport }) {
         if (!o) return;
         if (o.ignored.length > 0) setNotice(`Ignored command-line options: ${o.ignored.join(" ")}`);
         if (!o.attach) return;
-        return connect(
-          { command: "attach", args: { host: o.host ?? "127.0.0.1", port: o.port ?? 12121 } },
-          o.agent,
-        );
+        return connect({ command: "attach", args: { host: o.host ?? "127.0.0.1", port: o.port ?? 12121 } }, o.agent);
       })
       .catch((e: unknown) => setNotice(String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the core is ready
@@ -649,7 +685,7 @@ export function App({ transport }: { transport: Transport }) {
               selectedId={selection.id}
               locate={locate}
               extras={traceExtras}
-              foldFlags={traceFold}
+              foldFlags={settings.fold}
             />
             <Prompt agent={agent.name} running={running} queued={queued} onSubmit={runCommand} complete={complete} />
           </>
@@ -671,6 +707,7 @@ export function App({ transport }: { transport: Transport }) {
             onMatchRule={showMatches}
             version={stateTick.n}
             matchRule={matchRule}
+            printDepth={settings.printDepth}
             onOpenInRules={showRule}
           />
         )}
@@ -791,10 +828,8 @@ export function App({ transport }: { transport: Transport }) {
               threadId={current}
               version={versions[current] ?? 0}
               onCommand={runCommand}
-              extras={traceExtras}
-              onExtras={setTraceExtras}
-              fold={traceFold}
-              onFold={setTraceFold}
+              settings={settings}
+              onSettings={changeSettings}
             />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>

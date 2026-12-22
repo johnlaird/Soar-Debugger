@@ -73,7 +73,7 @@ The debugger itself takes the Java debugger's options, so you can also start it 
 
 The toolbar is one line across the top. It has:
 
-- the **layout switch**: **Run** (trace, state and timeline), **Rules**, **Memories**, **Datamap** (section 14) and **Settings** (what the trace shows, section 6, and the appearance, below);
+- the **layout switch**: **Run** (trace, state and timeline), **Rules**, **Memories**, **Datamap** (section 14) and **Settings** (what the trace shows, section 6, how deep the inspector prints, section 7, and the appearance, below);
 - one **tab per agent**, and **+** to create an agent;
 - **Checkpoint…**, to save the agent to a file and resume from it in a later run (section 13; only for a kernel the debugger started);
 - the **decision counter**, a running light and the kernel's name;
@@ -91,7 +91,7 @@ In the Run layout, the left column holds the state stack; the centre holds the t
 - the **font** for the interface and the **trace font** (a monospaced font for the trace, prompt and rules);
 - the **font size**, from 11 to 20 points; everything scales with it, trace lines included.
 
-Changes apply at once and are saved in the configuration file, `~/.soar-debugger/settings.json` (on Windows, `C:\Users\<you>\.soar-debugger\settings.json`), under `appearance`. **Reset to defaults** goes back to Slate, the system fonts and size 13.
+Changes apply at once and are saved in the configuration file, `~/.soar-debugger/settings.json` (on Windows, `C:\Users\<you>\.soar-debugger\settings.json`), under `appearance`. **Reset to defaults** goes back to Slate, the system fonts and size 13. The other choices in the Settings layout are saved in the same file: **New agents start at** (`startupWatch`), **Also show** (`alsoShow`), **Fold** (`fold`) and **Print depth** (`printDepth`).
 
 Everything is linked by one selection: clicking an identifier in the trace, the state stack or the inspector selects it everywhere. Clicking a rule's name anywhere (the trace, the inspector, the preferences, the rule matches, the memories and statistics, the datamap issues) opens that rule in the Rules layout.
 
@@ -138,13 +138,13 @@ Paths with spaces and Windows paths are handled for you: the debugger passes the
 
 The buttons are kept between sessions.
 
-**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing (in Settings), or fold any line by hand. What the trace shows is set in the **Settings** layout. Its **Watch** section shows the agent's watch settings (decisions, phases, firings, working-memory changes, preferences) and the watch level they amount to. They are set by the `watch` command: typing `watch 3` at the prompt ticks decisions, phases and firings there, and ticking a box there runs the matching `trace` command (such as `trace -p`) in the agent. Soar starts at watch 1, so by default the trace shows decisions and the commands you type. Watch settings change what is shown, not what is recorded. **Also show** turns the lines that watch does not govern (print output, messages, commands) on or off, and **Fold** folds the trace by substate, decision, phase or rule firing. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name opens it in the Rules layout. A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
+**The trace.** Built from Soar's XML trace, one line per record. You can fold it by decision, by substate (a whole substate search folds to one line), by phase and by rule firing (in Settings), or fold any line by hand. What the trace shows is set in the **Settings** layout. Its **Watch** section shows the agent's watch settings (decisions, phases, firings, working-memory changes, preferences) and the watch level they amount to. They are set by the `watch` command: typing `watch 3` at the prompt ticks decisions, phases and firings there, and ticking a box there runs the matching `trace` command (such as `trace -p`) in the agent. Soar starts at watch 1, so by default the trace shows decisions and the commands you type. The ticked boxes belong to the agent and are not saved; to begin every session at another level, set **New agents start at**. The debugger then runs that `watch` command in each agent it finds at watch 1 when it connects or the agent is created. An agent whose files set another level keeps it. Watch settings change what is shown, not what is recorded. **Also show** turns the lines that watch does not govern (print output, messages, commands) on or off, and **Fold** folds the trace by substate, decision, phase or rule firing. Search finds text, rules, operators or identifiers; a hit inside a fold unfolds it. Hovering over an identifier shows its WMEs; clicking prints it. Clicking a rule name opens it in the Rules layout. A `file.soar:12` location in an error opens the file. **Export** writes the visible trace to a text file.
 
 ## 7. State stack, working memory and preferences
 
 **State stack.** One row per state, marked `S:`, with its impasse and its selected operator (`O:`). Hovering over `S:` shows the decision where the state started; clicking it shows that line in the trace. Selecting a state roots the inspector there; selecting an operator shows its preferences.
 
-**Working-memory inspector.** Working memory as a tree you expand in place, or as a graph around the selected identifier. WMEs added in the last decision are marked green; removed ones are struck through in red. Each WME shows its support (o- or i-) and the rule that made it. You can pin identifiers (such as the input link) so they stay in view, filter by attribute, and search with a pattern such as `(<s> ^desired.object <o>)`.
+**Working-memory inspector.** Working memory as a tree you expand in place, or as a graph around the selected identifier. When you click an identifier, the tree opens to the **Print depth** set in the Settings layout, counted as in `print --depth`: 1 shows only the identifier's own WMEs, and 2 (the default) also those of the identifiers they point to. An identifier that appears more than once is opened only where it comes first, and very large structures (over 2,000 lines) stop opening by themselves; ▸ and ▾ open and close any level by hand. WMEs added in the last decision are marked green; removed ones are struck through in red. Each WME shows its support (o- or i-) and the rule that made it. You can pin identifiers (such as the input link) so they stay in view, filter by attribute, and search with a pattern such as `(<s> ^desired.object <o>)`.
 
 **Preferences.** Every candidate operator with its preferences (acceptable, best, better, indifferent, reject, numeric) and the rules that made them, so a tie or a conflict shows its cause.
 
@@ -167,9 +167,9 @@ The **Rules** layout answers "why didn't this rule fire?".
 
 **Recording.** While the **record** switch is on (it is on by default), the core records each decision's working-memory changes, operators and firings in a history on disk. Nothing is recorded during Fast Execution (section 4).
 
-**The timeline** in the footer has one column per decision, with lanes for each level of the state stack (operators, impasses as markers, substates as bars), marks for breakpoint hits, output and errors, and a density lane showing where the agent works hardest.
+**The timeline** in the footer has one column per decision, with lanes for each level of the state stack (operators, impasses as markers, substates as bars), marks for breakpoint hits, output and errors, and a density lane showing where the agent works hardest. A run longer than the timeline is not squeezed to fit: use the scroll bar under the lanes to reach the earlier decisions. The timeline follows the latest decision until you scroll back; **Latest**, which appears in the header then, returns to it.
 
-**The timeline's header** has, from left: the phase strip (below); **◀◀ Back** and **◀ Step back** (Soar-Rust only); **Display**, how many decisions to show (the last 50 to 5,000) and **marks per decision**; and the **record** switch. The row of decision numbers above the lanes is labelled **decision**.
+**The timeline's header** has, from left: the phase strip (below); **◀◀ Back** and **◀ Step back** (Soar-Rust only); **Display**, how many decisions fit across the timeline at a time (20 to 5,000; 50 at first), **Latest** (while scrolled back) and **marks per decision**; and the **record** switch. The row of decision numbers above the lanes is labelled **decision**.
 
 **The phase strip** shows the five phases of Soar's decision cycle (Input, Propose, Decide, Apply, Output) joined by arrows, with a loop from Output back to Input, and marks with ▶ the phase the agent will run next. Propose and Apply are the elaboration phases, where rules fire in waves until quiescence. A run by decisions stops before Apply (Soar's default stop phase); **Phase** moves the mark one phase on. Hover over a phase for what happens in it.
 
@@ -209,8 +209,8 @@ The **Memories** layout has a tab for each memory the kernel has; tabs for modul
 
 | What | Where |
 | --- | --- |
-| Appearance (background, fonts, font size) | The configuration file, `~/.soar-debugger/settings.json` |
-| Settings, command history, command buttons, breakpoints, the agent file and Soar program | The window's local storage; kept between sessions |
+| The Settings layout's choices (appearance, starting watch level, also show, fold, print depth) | The configuration file, `~/.soar-debugger/settings.json` |
+| Pane sizes, command history, command buttons, breakpoints, the agent file and Soar program | The window's local storage; kept between sessions |
 | Decision history | A file on disk for the session |
 | Run summaries | `~/.soar-debugger/runs` (your home folder) |
 | Checkpoints | Files you choose with **Checkpoint…** |
