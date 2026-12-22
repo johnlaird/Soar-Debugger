@@ -2,7 +2,7 @@
 // as a tree or graph, and operator preferences). They all follow one
 // selection, shared with the trace.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CoreClient } from "./protocol";
 import { RuleMatches } from "./RuleMatches";
 import {
@@ -199,6 +199,9 @@ export function Inspector({
   );
 }
 
+/** How many roots Back remembers. */
+const TRAIL_MAX = 100;
+
 function WorkingMemory({
   client,
   printDepth,
@@ -216,8 +219,22 @@ function WorkingMemory({
   onSelect: Select;
   onRule: (rule: string) => void;
 }) {
-  const root = selection.id && index.has(selection.id) ? selection.id : (index.bottomState() ?? "S1");
+  const root = selection.id && index.present(selection.id) ? selection.id : (index.bottomState() ?? "S1");
   const [graph, setGraph] = useState(false);
+  // The roots seen on the way here, the present one last, for Back. A root
+  // nobody picked (the default one) only takes the place of the last.
+  const [trail, setTrail] = useState({ threadId, ids: [root] });
+  if (trail.threadId !== threadId) setTrail({ threadId, ids: [root] });
+  else if (trail.ids[trail.ids.length - 1] !== root) {
+    const kept = selection.id === root ? trail.ids : trail.ids.slice(0, -1);
+    setTrail({ threadId, ids: [...kept, root].slice(-TRAIL_MAX) });
+  }
+  const backTo = trail.ids.filter((id) => id !== root && index.present(id)).pop();
+  const back = () => {
+    if (backTo === undefined) return;
+    setTrail({ threadId, ids: trail.ids.slice(0, trail.ids.lastIndexOf(backTo) + 1) });
+    onSelect({ id: backTo });
+  };
   const [pins, setPins] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
   const [patternText, setPatternText] = useState("");
@@ -263,6 +280,14 @@ function WorkingMemory({
   return (
     <div className="wm">
       <div className="wm-tools">
+        <button
+          type="button"
+          disabled={backTo === undefined}
+          title={backTo === undefined ? "Back to the identifier shown before" : `Back to ${backTo}`}
+          onClick={back}
+        >
+          ‹ Back
+        </button>
         <span>
           Root <IdLink id={root} selected={selection.id} onSelect={onSelect} />
         </span>
@@ -350,6 +375,7 @@ function WorkingMemory({
             )}
           </div>
         ))}
+      {!index.has(root) && <p className="muted">{root} has no WMEs of its own.</p>}
       {graph ? (
         <WmGraph index={index} root={root} selected={selection.id} onSelect={onSelect} />
       ) : (
@@ -528,9 +554,14 @@ function WmChildren({
 }
 
 const GRAPH_LEVELS = 2;
+const GRAPH_COLUMN = 190;
 const GRAPH_MAX_NODES = 60;
+const GRAPH_MAX_PARENTS = 20;
 
-/** The structure around an identifier as nodes and arrows, a few levels deep. */
+/**
+ * The structure around an identifier as nodes and arrows: what points to it
+ * on the left (the way back up), and a few levels of what it holds.
+ */
 export function WmGraph({
   index,
   root,
@@ -542,7 +573,17 @@ export function WmGraph({
   selected?: string;
   onSelect: Select;
 }) {
-  const { nodes, edges, width, height } = useMemo(() => {
+  // A node far down or to the right may have been clicked: show the new root,
+  // its parents and Back again.
+  const svg = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    const panel = svg.current?.closest(".right");
+    if (panel) panel.scrollTop = panel.scrollLeft = 0;
+  }, [root]);
+  const { nodes, edges, moreParents, width, height } = useMemo(() => {
+    const parents = index.parents(root);
+    const shown = parents.slice(0, GRAPH_MAX_PARENTS);
+    const left = shown.length > 0 ? 10 + GRAPH_COLUMN : 10;
     const level = new Map<string, number>([[root, 0]]);
     const columns: string[][] = [[root]];
     const edges: { from: string; to: string; attr: string; added: boolean; key: string }[] = [];
@@ -563,43 +604,70 @@ export function WmGraph({
       }
     }
     const pos = new Map<string, { x: number; y: number }>();
-    columns.forEach((col, c) => col.forEach((id, r) => pos.set(id, { x: 10 + c * 190, y: 16 + r * 26 })));
+    columns.forEach((col, c) => col.forEach((id, r) => pos.set(id, { x: left + c * GRAPH_COLUMN, y: 16 + r * 26 })));
     const nodes = [...pos.entries()].map(([key, p]) => ({
       key,
       label: key.startsWith("#") ? key.slice(key.indexOf(":") + 1) : key,
       isId: !key.startsWith("#"),
+      parent: false,
       ...p,
     }));
+    // A parent may also be among the nodes below the root; it is drawn in both places.
+    const up = shown.map((p, r) => ({
+      key: `up:${p.id}`,
+      label: p.id,
+      isId: true,
+      parent: true,
+      x: 10,
+      y: 16 + r * 26,
+      attrs: p.wmes.map((w) => `^${w.attr}`).join(" "),
+      added: p.wmes.some((w) => index.added.has(w.timetag)),
+    }));
     return {
-      nodes,
-      edges: edges.map((e) => ({ ...e, a: pos.get(e.from)!, b: pos.get(e.to)! })),
-      width: 10 + columns.length * 190,
-      height: 20 + Math.max(...columns.map((c) => c.length)) * 26,
+      nodes: [...up, ...nodes],
+      edges: [
+        ...up.map((p) => ({ key: p.key, label: p.attrs, added: p.added, a: p, b: pos.get(root)! })),
+        ...edges.map((e) => ({
+          key: e.key,
+          label: `^${e.attr}`,
+          added: e.added,
+          a: pos.get(e.from)!,
+          b: pos.get(e.to)!,
+        })),
+      ],
+      moreParents: parents.length - shown.length,
+      width: left + columns.length * GRAPH_COLUMN,
+      height: 20 + Math.max(up.length + (parents.length > shown.length ? 1 : 0), ...columns.map((c) => c.length)) * 26,
     };
   }, [index, root]);
   return (
-    <svg className="wm-graph" width={width} height={height} role="img" aria-label={`Graph of ${root}`}>
+    <svg ref={svg} className="wm-graph" width={width} height={height} role="img" aria-label={`Graph of ${root}`}>
       {edges.map((e) => (
         <g key={e.key} className={e.added ? "edge added" : "edge"}>
           <line x1={e.a.x + 50} y1={e.a.y} x2={e.b.x} y2={e.b.y} />
           <text x={(e.a.x + 50 + e.b.x) / 2} y={(e.a.y + e.b.y) / 2 - 3}>
-            ^{e.attr}
+            {e.label}
           </text>
         </g>
       ))}
       {nodes.map((n) => (
         <g
           key={n.key}
-          className={`node${n.isId ? " ident" : ""}${n.key === selected ? " selected" : ""}`}
-          onClick={() => n.isId && onSelect({ id: n.key })}
+          className={`node${n.isId ? " ident" : ""}${n.parent ? " parent" : ""}${n.key === selected ? " selected" : ""}`}
+          onClick={() => n.isId && onSelect({ id: n.label })}
         >
           <rect x={n.x} y={n.y - 10} width={50} height={18} rx={4} />
           <text x={n.x + 4} y={n.y + 3}>
             {n.label.length > 7 ? `${n.label.slice(0, 6)}…` : n.label}
           </text>
-          <title>{n.label}</title>
+          <title>{n.parent ? `${n.label}: go up to it` : n.label}</title>
         </g>
       ))}
+      {moreParents > 0 && (
+        <text className="more" x={10} y={19 + GRAPH_MAX_PARENTS * 26}>
+          and {moreParents} more
+        </text>
+      )}
     </svg>
   );
 }

@@ -650,6 +650,46 @@ describe("App", () => {
     await waitFor(() => expect(inspector.querySelector(".wm-tools .id")?.textContent).toBe("S1"));
   });
 
+  it("goes back up the working-memory graph, by a parent or with Back", async () => {
+    await attached();
+    const inspector = screen.getByRole("region", { name: "Inspector" });
+    fireEvent.click(await within(inspector).findByRole("button", { name: "Graph" }));
+    const back = within(inspector).getByRole("button", { name: "‹ Back" }) as HTMLButtonElement;
+    const root = () => inspector.querySelector(".wm-tools .id")?.textContent;
+    const node = (id: string, cls: string) =>
+      [...inspector.querySelectorAll(`.wm-graph .node.${cls}`)].find((n) => n.querySelector("text")?.textContent === id)!;
+    expect(root()).toBe("S1");
+    expect(back.disabled).toBe(true);
+    // The pane was scrolled to reach the node; it returns to show the new root.
+    const pane = inspector.closest(".right")!;
+    pane.scrollTop = pane.scrollLeft = 200;
+    fireEvent.click(node("I1", "ident"));
+    expect(root()).toBe("I1");
+    expect([pane.scrollTop, pane.scrollLeft]).toEqual([0, 0]);
+    // S1 points to I1, so it stands to its left.
+    fireEvent.click(node("S1", "parent"));
+    expect(root()).toBe("S1");
+    fireEvent.click(node("D1", "ident"));
+    expect(root()).toBe("D1");
+    fireEvent.click(back);
+    expect(root()).toBe("S1");
+    fireEvent.click(back);
+    expect(root()).toBe("I1");
+    // An identifier with no WMEs of its own can be the root too.
+    fireEvent.click(node("I3", "ident"));
+    expect(root()).toBe("I3");
+    expect(inspector.textContent).toContain("I3 has no WMEs of its own.");
+    fireEvent.click(node("I1", "parent"));
+    expect(root()).toBe("I1");
+    fireEvent.click(back);
+    expect(root()).toBe("I3");
+    fireEvent.click(back);
+    expect(root()).toBe("I1");
+    fireEvent.click(back);
+    expect(root()).toBe("S1");
+    expect(back.disabled).toBe(true);
+  });
+
   it("browses rules, shows the failing condition, why-not and edits a rule", async () => {
     const core = await attached();
     fireEvent.click(screen.getByRole("tab", { name: "Rules" }));
