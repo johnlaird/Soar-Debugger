@@ -345,6 +345,17 @@ button:disabled {
   width: 260px;
 }
 
+.settings-view .startup-watch {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #d8dee4;
+  white-space: nowrap;
+}
+
+.settings-view .startup-watch select {
+  min-width: 0;
+}
+
 .settings-view .hint {
   margin: 0 0 6px;
   color: #6e7781;
@@ -1411,12 +1422,27 @@ label.check {
   color: #57606a;
 }
 
-.timeline-plot {
-  width: 100%;
+.timeline-panel {
+  display: flex;
+  flex-direction: column;
 }
 
-.timeline-plot svg {
+.timeline-panel > * {
+  flex: none;
+}
+
+/* Scrolls both ways: sideways through the run, down through deep stacks. */
+.timeline-panel > .timeline-plot {
+  flex: 1 1 0;
+  min-height: 60px;
+  width: 100%;
+  overflow: auto;
+}
+
+.timeline-track > svg {
   display: block;
+  position: sticky;
+  left: 0;
   cursor: crosshair;
   font-size: calc(11 / 13 * 1rem);
 }

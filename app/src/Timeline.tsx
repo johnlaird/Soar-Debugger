@@ -48,7 +48,12 @@ export function PhaseStrip({ phase }: { phase?: string }) {
   );
 }
 
-const SPANS = [50, 200, 1000, 5000];
+/** How many decisions fit across the window; the rest is reached by scrolling. */
+const SPANS = [20, 50, 200, 1000, 5000];
+/** The most decisions the core sends at once. */
+const MAX_FETCH = 5000;
+/** Browsers limit an element's width; past this, scrolling is proportional. */
+const MAX_TRACK = 8_000_000;
 const LANE = 22;
 const AXIS = 18;
 const LABEL_W = 64;
@@ -59,7 +64,9 @@ const MAX_LANES = 6;
  * for each goal-stack depth with operators and impasse substates as bars,
  * an output lane with output commands and errors, a memory lane with
  * semantic and episodic memory commands and results, and a density lane of
- * firings per decision. Clicking a decision looks back at it.
+ * firings per decision. Clicking a decision looks back at it. A run longer
+ * than the window scrolls sideways; only the decisions near the visible
+ * ones are fetched and drawn.
  */
 export function Timeline({
   client,
@@ -91,7 +98,7 @@ export function Timeline({
   /** The step-back buttons, shown after the phases (Soar-Rust only). */
   stepBack?: React.ReactNode;
 }) {
-  const [span, setSpan] = useState(200);
+  const [span, setSpan] = useState(50);
   const [view, setView] = useState<HistoryView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [width, setWidth] = useState(800);
@@ -107,19 +114,37 @@ export function Timeline({
     return () => ro.disconnect();
   }, []);
 
-  // The window: the latest `span` decisions, or around the one viewed.
+  // The first decision in the window; null keeps the latest ones in view.
+  const [anchor, setAnchor] = useState<number | null>(null);
   const last = view?.last ?? 0;
   const first = view?.first ?? 0;
-  let to = last;
-  if (viewing !== null && (viewing < last - span + 1 || viewing > last)) {
-    to = Math.min(last, viewing + Math.floor(span / 2));
+  const total = last - first + 1;
+  const across = Math.min(total, span);
+  const end = last - across + 1;
+  const start = anchor === null ? end : Math.min(end, Math.max(first, anchor));
+
+  // Looking back at a decision out of sight scrolls to it; returning to now
+  // scrolls to the latest.
+  const [seenViewing, setSeenViewing] = useState(viewing);
+  if (viewing !== seenViewing) {
+    setSeenViewing(viewing);
+    if (viewing === null) setAnchor(null);
+    else if (viewing < start || viewing + 1 > start + across) setAnchor(viewing - Math.floor(across / 2));
   }
-  const from = Math.max(first, to - span + 1);
+
+  // Fetch some decisions either side of the window, in steps, so that most
+  // scrolling needs no request.
+  const margin = Math.min(span, Math.floor((MAX_FETCH - span) / 3));
+  const step = Math.max(1, Math.floor(margin / 2));
+  const from = Math.max(0, Math.floor((start - margin) / step) * step);
+  const to = from + Math.min(MAX_FETCH, span + 2 * margin + step) - 1;
+  const known = view !== null;
+  const range = useMemo(() => (known ? { threadId, from, to } : { threadId }), [known, threadId, from, to]);
 
   useEffect(() => {
     let cancelled = false;
     client
-      .request<HistoryView>("soar/history", view ? { threadId, from, to } : { threadId })
+      .request<HistoryView>("soar/history", range)
       .then((v) => {
         if (cancelled) return;
         setView(v);
@@ -129,37 +154,59 @@ export function Timeline({
     return () => {
       cancelled = true;
     };
-    // `view` only says whether the range is known yet.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, threadId, version, from, to]);
+  }, [client, version, range]);
 
   const bars = useMemo(() => (view ? spans(view.stackAtStart, view.records, view.from, view.to) : []), [view]);
   const records = useMemo(() => view?.records ?? [], [view]);
   const byDecision = useMemo(() => new Map(records.map((r) => [r.decision, r])), [records]);
 
-  const deepest = Math.min(MAX_LANES, Math.max(1, ...bars.map((b) => b.depth)));
+  // Lanes once shown stay, so the timeline keeps its height as it scrolls.
+  const [lanesSeen, setLanesSeen] = useState({ depth: 1, memory: false });
+  const deepest = Math.min(
+    MAX_LANES,
+    bars.reduce((d, b) => Math.max(d, b.depth), lanesSeen.depth),
+  );
   const lanes = Array.from({ length: deepest }, (_, i) => i + 1);
   const outputY = AXIS + deepest * LANE;
   // A memory lane (stage 5) when semantic or episodic memory was used.
-  const hasMemory = records.some((r) => (r.memory ?? []).length > 0);
+  const hasMemory = lanesSeen.memory || records.some((r) => (r.memory ?? []).length > 0);
+  if (deepest !== lanesSeen.depth || hasMemory !== lanesSeen.memory) {
+    setLanesSeen({ depth: deepest, memory: hasMemory });
+  }
   const memoryY = outputY + LANE;
   const firingsY = memoryY + (hasMemory ? LANE : 0);
   const height = firingsY + LANE + 4;
   const plotW = width - LABEL_W - 8;
-  const n = Math.max(1, (view?.to ?? 0) - (view?.from ?? 0) + 1);
-  const col = plotW / n;
-  const x = (d: number) => LABEL_W + (d - (view?.from ?? 0)) * col;
-  const maxFirings = Math.max(1, ...records.map((r) => r.firings));
-  const ticks = tickValues(view?.from ?? 0, view?.to ?? 0, Math.max(2, Math.floor(plotW / 90)));
+  const col = plotW / across;
+  // Positions inside the plot, which starts right of the lane labels.
+  const x = (d: number) => (d - start) * col;
+  const visible = (a: number, b: number) => b >= start && a <= start + across;
+  const shown = records.filter((r) => visible(r.decision, r.decision + 1));
+  const maxFirings = records.reduce((m, r) => Math.max(m, r.firings), 1);
+  const ticks = tickValues(Math.ceil(start), Math.floor(start + across - 1), Math.max(2, Math.floor(plotW / 90)));
+
+  // The scroll bar: `scrollable` pixels stand for the decisions out of sight.
+  const scrollable = Math.min(MAX_TRACK, (total - across) * col);
+  const scrollAt = end > first ? ((start - first) / (end - first)) * scrollable : 0;
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && Math.abs(el.scrollLeft - scrollAt) > 1) el.scrollLeft = scrollAt;
+  }, [scrollAt, scrollable]);
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    // Not the user's doing: the pane is being hidden, shown or resized (the
+    // browser may reset the position), or the timeline itself scrolled.
+    if (el.clientWidth !== width || scrollable <= 0 || Math.abs(el.scrollLeft - scrollAt) <= 1) return;
+    setAnchor(el.scrollLeft >= scrollable - 1 ? null : first + (el.scrollLeft / scrollable) * (end - first));
+  };
 
   const pick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!view || records.length === 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    if (px < LABEL_W) return;
-    const d = Math.round(view.from + (px - LABEL_W) / col - 0.5);
-    const clamped = Math.min(view.to, Math.max(view.from, d));
-    onView(clamped === now ? null : clamped, byDecision.get(clamped));
+    const px = e.clientX - rect.left - LABEL_W;
+    if (px < 0) return;
+    const d = Math.min(last, Math.max(first, Math.floor(start + px / col)));
+    onView(d === now ? null : d, byDecision.get(d));
   };
 
   return (
@@ -174,13 +221,23 @@ export function Timeline({
         )}
         {!(view && view.records.length > 0) && <span className="muted range">nothing recorded yet</span>}
         <span className="head-label">Display</span>
-        <select aria-label="Decisions shown" value={span} onChange={(e) => setSpan(Number(e.target.value))}>
+        <select
+          aria-label="Decisions shown"
+          title="How many decisions fit across the timeline; scroll sideways for the others"
+          value={span}
+          onChange={(e) => setSpan(Number(e.target.value))}
+        >
           {SPANS.map((s) => (
             <option key={s} value={s}>
-              last {s.toLocaleString()}
+              {s.toLocaleString()} at a time
             </option>
           ))}
         </select>
+        {anchor !== null && end > first && (
+          <button type="button" title="Scroll to the latest decision" onClick={() => setAnchor(null)}>
+            Latest
+          </button>
+        )}
         <label className="check" title="Mark the WMEs changed in the latest decision, not since the previous stop">
           <input type="checkbox" checked={marksPerDecision} onChange={(e) => onMarksPerDecision(e.target.checked)} />{" "}
           marks per decision
@@ -200,7 +257,7 @@ export function Timeline({
             onChange={(e) => {
               void client
                 .request("soar/setRecording", { recording: e.target.checked })
-                .then(() => client.request<HistoryView>("soar/history", { threadId }))
+                .then(() => client.request<HistoryView>("soar/history", range))
                 .then(setView)
                 .catch((err: unknown) => setError(String(err)));
             }}
@@ -216,118 +273,144 @@ export function Timeline({
           be inexact there.
         </p>
       )}
-      <div className="timeline-plot" ref={box}>
+      <div
+        className="timeline-plot"
+        ref={box}
+        onScroll={onScroll}
+        tabIndex={0}
+        role="group"
+        aria-label="Decisions, scrolled sideways"
+      >
         {view && records.length > 0 && (
-          <svg width={width} height={height} onClick={pick} role="img" aria-label="Timeline of decisions">
-            {ticks.map((t) => (
-              <g key={t}>
-                <line x1={x(t) + col / 2} x2={x(t) + col / 2} y1={AXIS - 4} y2={height} className="grid" />
-                <text x={x(t) + col / 2} y={12} className="tick">
-                  {t.toLocaleString()}
+          <div className="timeline-track" style={{ width: width + scrollable, height }}>
+            <svg width={width} height={height} onClick={pick} role="img" aria-label="Timeline of decisions">
+              <text x={4} y={12} className="lane-label">
+                decision
+              </text>
+              {lanes.map((d) => (
+                <text key={d} x={4} y={AXIS + (d - 1) * LANE + 15} className="lane-label">
+                  {d === 1 ? "top" : `depth ${d}`}
                 </text>
-              </g>
-            ))}
-            <text x={4} y={12} className="lane-label">
-              decision
-            </text>
-            {lanes.map((d) => (
-              <text key={d} x={4} y={AXIS + (d - 1) * LANE + 15} className="lane-label">
-                {d === 1 ? "top" : `depth ${d}`}
-              </text>
-            ))}
-            <text x={4} y={outputY + 15} className="lane-label">
-              output
-            </text>
-            {hasMemory && (
-              <text x={4} y={memoryY + 15} className="lane-label">
-                memory
-              </text>
-            )}
-            <text x={4} y={firingsY + 15} className="lane-label">
-              firings
-            </text>
-            {bars
-              .filter((b) => b.depth <= MAX_LANES)
-              .map((b, i) => {
-                const y = AXIS + (b.depth - 1) * LANE;
-                const bx = x(b.start);
-                const bw = Math.max(1, (b.end - b.start) * col - 1);
-                const isState = b.kind === "state";
-                return (
-                  <g key={i} className={isState ? "bar-state" : "bar-op"}>
-                    <rect x={bx} y={isState ? y + 1 : y + 4} width={bw} height={isState ? LANE - 2 : LANE - 8} rx={3}>
-                      <title>{`${b.label} (${b.id}) · ${b.start}–${b.end - 1}`}</title>
-                    </rect>
-                    {bw > 40 &&
-                      (!isState ||
-                        !bars.some(
-                          (o) => o.kind === "operator" && o.depth === b.depth && o.start < b.end && o.end > b.start,
-                        )) && (
-                        <text x={bx + 4} y={y + 15} className="bar-label">
-                          {clip(isState ? `${b.label}` : b.label, bw - 8)}
-                        </text>
-                      )}
-                  </g>
-                );
-              })}
-            {records.map((r) => {
-              const cx = x(r.decision) + col / 2;
-              return (
-                <g key={r.decision}>
-                  {(r.outputs ?? []).length > 0 && (
-                    <path d={diamond(cx, outputY + LANE / 2, 5)} className="output-mark">
-                      <title>{`${r.decision}: output ${r.outputs!.join(", ")}`}</title>
-                    </path>
-                  )}
-                  {(r.errors ?? []).length > 0 && (
-                    <path d={diamond(cx, outputY + LANE / 2, 5)} className="error-mark">
-                      <title>{`${r.decision}: ${r.errors!.join(" · ")}`}</title>
-                    </path>
-                  )}
-                  {(r.memory ?? []).length > 0 && (
-                    <circle cx={cx} cy={memoryY + LANE / 2} r={4} className={`memory-mark ${memoryKind(r.memory!)}`}>
-                      <title>{`${r.decision}: ${r.memory!.join(", ")}`}</title>
-                    </circle>
-                  )}
-                  {r.firings > 0 && (
-                    <rect
-                      x={x(r.decision) + col * 0.2}
-                      width={Math.max(1, col * 0.6)}
-                      y={firingsY + LANE - (r.firings / maxFirings) * (LANE - 4)}
-                      height={(r.firings / maxFirings) * (LANE - 4)}
-                      className="firing-bar"
-                    >
-                      <title>{`${r.decision}: ${r.firings} firings, ${r.changes} WME changes`}</title>
-                    </rect>
-                  )}
-                  {(r.hits ?? []).length > 0 && (
-                    <circle cx={cx} cy={AXIS + 4} r={5} className="hit-mark">
-                      <title>{`${r.decision}: breakpoint hit`}</title>
-                    </circle>
-                  )}
-                </g>
-              );
-            })}
-            {view.gaps
-              .filter((g) => g >= view.from && g <= view.to)
-              .map((g) => (
-                <line key={`gap${g}`} x1={x(g)} x2={x(g)} y1={AXIS} y2={height} className="gap-mark" />
               ))}
-            {now !== undefined && now >= view.from && now <= view.to && (
-              <g>
-                <line x1={x(now) + col / 2} x2={x(now) + col / 2} y1={AXIS - 4} y2={height} className="now-line" />
-              </g>
-            )}
-            {viewing !== null && viewing >= view.from && viewing <= view.to && (
-              <line
-                x1={x(viewing) + col / 2}
-                x2={x(viewing) + col / 2}
-                y1={AXIS - 4}
-                y2={height}
-                className="view-line"
-              />
-            )}
-          </svg>
+              <text x={4} y={outputY + 15} className="lane-label">
+                output
+              </text>
+              {hasMemory && (
+                <text x={4} y={memoryY + 15} className="lane-label">
+                  memory
+                </text>
+              )}
+              <text x={4} y={firingsY + 15} className="lane-label">
+                firings
+              </text>
+              {/* A nested svg clips what runs past the window's edges. */}
+              <svg x={LABEL_W} y={0} width={plotW} height={height} className="plot">
+                {ticks.map((t) => (
+                  <g key={t}>
+                    <line x1={x(t) + col / 2} x2={x(t) + col / 2} y1={AXIS - 4} y2={height} className="grid" />
+                    <text x={x(t) + col / 2} y={12} className="tick">
+                      {t.toLocaleString()}
+                    </text>
+                  </g>
+                ))}
+                {bars
+                  .filter((b) => b.depth <= MAX_LANES && visible(b.start, b.end))
+                  .map((b, i) => {
+                    const y = AXIS + (b.depth - 1) * LANE;
+                    const bx = x(b.start);
+                    const bw = Math.max(1, (b.end - b.start) * col - 1);
+                    // The label stays in sight while its bar scrolls off to the left.
+                    const labelX = Math.max(0, bx);
+                    const labelW = Math.min(plotW, bx + bw) - labelX;
+                    const isState = b.kind === "state";
+                    return (
+                      <g key={i} className={isState ? "bar-state" : "bar-op"}>
+                        <rect
+                          x={bx}
+                          y={isState ? y + 1 : y + 4}
+                          width={bw}
+                          height={isState ? LANE - 2 : LANE - 8}
+                          rx={3}
+                        >
+                          <title>{`${b.label} (${b.id}) · ${b.start}–${b.end - 1}`}</title>
+                        </rect>
+                        {labelW > 40 &&
+                          (!isState ||
+                            !bars.some(
+                              (o) => o.kind === "operator" && o.depth === b.depth && o.start < b.end && o.end > b.start,
+                            )) && (
+                            <text x={labelX + 4} y={y + 15} className="bar-label">
+                              {clip(isState ? `${b.label}` : b.label, labelW - 8)}
+                            </text>
+                          )}
+                      </g>
+                    );
+                  })}
+                {shown.map((r) => {
+                  const cx = x(r.decision) + col / 2;
+                  return (
+                    <g key={r.decision}>
+                      {(r.outputs ?? []).length > 0 && (
+                        <path d={diamond(cx, outputY + LANE / 2, 5)} className="output-mark">
+                          <title>{`${r.decision}: output ${r.outputs!.join(", ")}`}</title>
+                        </path>
+                      )}
+                      {(r.errors ?? []).length > 0 && (
+                        <path d={diamond(cx, outputY + LANE / 2, 5)} className="error-mark">
+                          <title>{`${r.decision}: ${r.errors!.join(" · ")}`}</title>
+                        </path>
+                      )}
+                      {(r.memory ?? []).length > 0 && (
+                        <circle
+                          cx={cx}
+                          cy={memoryY + LANE / 2}
+                          r={4}
+                          className={`memory-mark ${memoryKind(r.memory!)}`}
+                        >
+                          <title>{`${r.decision}: ${r.memory!.join(", ")}`}</title>
+                        </circle>
+                      )}
+                      {r.firings > 0 && (
+                        <rect
+                          x={x(r.decision) + col * 0.2}
+                          width={Math.max(1, col * 0.6)}
+                          y={firingsY + LANE - (r.firings / maxFirings) * (LANE - 4)}
+                          height={(r.firings / maxFirings) * (LANE - 4)}
+                          className="firing-bar"
+                        >
+                          <title>{`${r.decision}: ${r.firings} firings, ${r.changes} WME changes`}</title>
+                        </rect>
+                      )}
+                      {(r.hits ?? []).length > 0 && (
+                        <circle cx={cx} cy={AXIS + 4} r={5} className="hit-mark">
+                          <title>{`${r.decision}: breakpoint hit`}</title>
+                        </circle>
+                      )}
+                    </g>
+                  );
+                })}
+                {view.gaps
+                  .filter((g) => visible(g, g))
+                  .map((g) => (
+                    <line key={`gap${g}`} x1={x(g)} x2={x(g)} y1={AXIS} y2={height} className="gap-mark" />
+                  ))}
+                {now !== undefined && visible(now, now) && (
+                  <g>
+                    <line x1={x(now) + col / 2} x2={x(now) + col / 2} y1={AXIS - 4} y2={height} className="now-line" />
+                  </g>
+                )}
+                {viewing !== null && visible(viewing, viewing) && (
+                  <line
+                    x1={x(viewing) + col / 2}
+                    x2={x(viewing) + col / 2}
+                    y1={AXIS - 4}
+                    y2={height}
+                    className="view-line"
+                  />
+                )}
+              </svg>
+            </svg>
+          </div>
         )}
       </div>
     </section>

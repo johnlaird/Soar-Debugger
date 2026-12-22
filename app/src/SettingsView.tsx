@@ -1,14 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { CoreClient, TraceWindow, WatchSettings } from "./protocol";
-import {
-  FOLD_OPTIONS,
-  type FoldFlags,
-  KIND_GROUPS,
-  WATCHED,
-  WATCH_LEVELS,
-  watchCommand,
-  watchLevel,
-} from "./TraceView";
+import { PRINT_DEPTHS, type Settings } from "./settings";
+import { FOLD_OPTIONS, KIND_GROUPS, WATCHED, WATCH_LEVELS, watchCommand, watchLevel } from "./TraceView";
 
 interface Props {
   /** The Appearance section (background, fonts, size). */
@@ -19,31 +12,20 @@ interface Props {
   version: number;
   /** Runs a command in the agent, as if typed at the prompt. */
   onCommand: (command: string) => void;
-  /** The groups not set by watch that the trace shows. */
-  extras: Set<string>;
-  onExtras: (extras: Set<string>) => void;
-  /** What the trace folds. */
-  fold: FoldFlags;
-  onFold: (fold: FoldFlags) => void;
+  /** The saved choices, and a function that changes and saves some of them. */
+  settings: Settings;
+  onSettings: (patch: Partial<Settings>) => void;
 }
 
 /**
  * The Settings layout: what the trace shows (the agent's watch settings,
  * changed through the watch command, plus the debugger's own filters) and
- * what it folds, and the window's appearance. Kept out of the Run layout so
- * the trace has the room.
+ * what it folds, how deep the inspector prints, and the window's appearance.
+ * Kept out of the Run layout so the trace has the room. All but the agent's
+ * own watch settings are saved in the configuration file.
  */
-export function SettingsView({
-  appearance,
-  client,
-  threadId,
-  version,
-  onCommand,
-  extras,
-  onExtras,
-  fold,
-  onFold,
-}: Props) {
+export function SettingsView({ appearance, client, threadId, version, onCommand, settings, onSettings }: Props) {
+  const { alsoShow, fold, printDepth, startupWatch } = settings;
   const [watch, setWatch] = useState<WatchSettings | null>(null);
   useEffect(() => {
     let live = true;
@@ -96,6 +78,17 @@ export function SettingsView({
             </label>
           );
         })}
+        <label className="level startup-watch">
+          New agents start at{" "}
+          <select value={startupWatch} onChange={(e) => onSettings({ startupWatch: Number(e.target.value) })}>
+            {WATCH_LEVELS.map((label, n) => (
+              <option key={n} value={n}>
+                {n} {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="hint">Saved for later sessions. An agent whose files set another watch level keeps it.</p>
       </section>
       <section className="panel" aria-label="Also show">
         <h2>Also show</h2>
@@ -104,13 +97,12 @@ export function SettingsView({
           <label key={g.key} className="opt">
             <input
               type="checkbox"
-              checked={extras.has(g.key)}
-              onChange={() => {
-                const n = new Set(extras);
-                if (n.has(g.key)) n.delete(g.key);
-                else n.add(g.key);
-                onExtras(n);
-              }}
+              checked={alsoShow.includes(g.key)}
+              onChange={() =>
+                onSettings({
+                  alsoShow: alsoShow.includes(g.key) ? alsoShow.filter((k) => k !== g.key) : [...alsoShow, g.key],
+                })
+              }
             />
             {g.label}
           </label>
@@ -121,10 +113,29 @@ export function SettingsView({
         <p className="hint">Fold the trace by these; any line can still be folded by hand.</p>
         {FOLD_OPTIONS.map((o) => (
           <label key={o.key} className="opt">
-            <input type="checkbox" checked={fold[o.key]} onChange={() => onFold({ ...fold, [o.key]: !fold[o.key] })} />
+            <input
+              type="checkbox"
+              checked={fold[o.key]}
+              onChange={() => onSettings({ fold: { ...fold, [o.key]: !fold[o.key] } })}
+            />
             {o.label}
           </label>
         ))}
+      </section>
+      <section className="panel" aria-label="Working memory">
+        <h2>Working memory</h2>
+        <p className="hint">
+          How many levels the inspector opens when you click an identifier, as in <code>print --depth</code>. Any level
+          can still be opened or closed by hand.
+        </p>
+        <label className="level">
+          Print depth{" "}
+          <select value={printDepth} onChange={(e) => onSettings({ printDepth: Number(e.target.value) })}>
+            {PRINT_DEPTHS.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
       </section>
       {appearance}
     </div>

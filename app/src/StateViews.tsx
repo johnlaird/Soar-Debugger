@@ -117,6 +117,7 @@ export function Inspector({
   version,
   matchRule,
   onOpenInRules,
+  printDepth = 2,
 }: {
   client: CoreClient;
   threadId: number;
@@ -132,6 +133,8 @@ export function Inspector({
   /** The rule whose matches are shown; `n` changes each time one is picked. */
   matchRule?: { name: string; n: number };
   onOpenInRules: (rule: string) => void;
+  /** How many levels the working-memory tree opens (from Settings). */
+  printDepth?: number;
 }) {
   const [tab, setTab] = useState<Tab>("wm");
   // Picking a rule in the Rule matches tab opens it.
@@ -175,6 +178,7 @@ export function Inspector({
       ) : tab === "wm" ? (
         <WorkingMemory
           client={client}
+          printDepth={printDepth}
           threadId={threadId}
           index={index}
           selection={selection}
@@ -197,6 +201,7 @@ export function Inspector({
 
 function WorkingMemory({
   client,
+  printDepth,
   threadId,
   index,
   selection,
@@ -204,6 +209,7 @@ function WorkingMemory({
   onRule,
 }: {
   client: CoreClient;
+  printDepth: number;
   threadId: number;
   index: WmIndex;
   selection: Selection;
@@ -330,6 +336,8 @@ function WorkingMemory({
             </div>
             {index.has(p) ? (
               <WmTree
+                key={printDepth}
+                depth={printDepth}
                 index={index}
                 root={p}
                 filter={filter}
@@ -346,6 +354,8 @@ function WorkingMemory({
         <WmGraph index={index} root={root} selected={selection.id} onSelect={onSelect} />
       ) : (
         <WmTree
+          key={printDepth}
+          depth={printDepth}
           index={index}
           root={root}
           filter={filter}
@@ -371,19 +381,58 @@ interface TreeProps {
   onRule?: (rule: string) => void;
 }
 
-/** An identifier's WMEs as an expandable tree; cycles show as links. */
-export function WmTree(props: TreeProps) {
-  const [open, setOpen] = useState<Set<string>>(new Set());
-  const toggle = (key: string) =>
-    setOpen((o) => {
-      const next = new Set(o);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+/** Rows opened without being asked for stay under this, however bushy the structure. */
+const AUTO_ROWS = 2000;
+
+function attrFilter(filter: string): (w: Wme) => boolean {
+  const f = filter.trim().replace(/^\^/, "");
+  return (w) => !f || w.attr.includes(f);
+}
+
+function rowKey(path: string[], w: Wme): string {
+  return `${path.join(".")}|${w.timetag}`;
+}
+
+/**
+ * The rows open at first so that `depth` levels show, as `print --depth`
+ * would: level by level, each identifier opened only where it comes first.
+ */
+export function openToDepth(index: WmIndex, root: string, depth: number, filter = ""): Set<string> {
+  const keep = attrFilter(filter);
+  const open = new Set<string>();
+  const seen = new Set([root]);
+  let rows = index.children(root).length;
+  let level: string[][] = [[root]];
+  for (let d = 1; d < depth && level.length > 0; d++) {
+    const next: string[][] = [];
+    for (const path of level) {
+      for (const w of index.children(path[path.length - 1]!)) {
+        if (w.acceptable || seen.has(w.value) || !index.has(w.value) || !keep(w)) continue;
+        rows += index.children(w.value).length;
+        if (rows > AUTO_ROWS) return open;
+        seen.add(w.value);
+        open.add(rowKey(path, w));
+        next.push([...path, w.value]);
+      }
+    }
+    level = next;
+  }
+  return open;
+}
+
+/**
+ * An identifier's WMEs as an expandable tree, open to `depth` levels until
+ * a row is opened or closed by hand; cycles show as links.
+ */
+export function WmTree({ depth = 1, ...props }: TreeProps & { depth?: number }) {
+  const { index, root, filter } = props;
+  const auto = useMemo(() => openToDepth(index, root, depth, filter), [index, root, depth, filter]);
+  const [byHand, setByHand] = useState<Map<string, boolean>>(new Map());
+  const isOpen = (key: string) => byHand.get(key) ?? auto.has(key);
+  const toggle = (key: string) => setByHand((m) => new Map(m).set(key, !isOpen(key)));
   return (
     <ul className="wm-tree" role="tree">
-      <WmChildren {...props} id={props.root} path={[props.root]} open={open} toggle={toggle} />
+      <WmChildren {...props} id={root} path={[root]} isOpen={isOpen} toggle={toggle} />
     </ul>
   );
 }
@@ -392,7 +441,7 @@ function WmChildren({
   index,
   id,
   path,
-  open,
+  isOpen: rowOpen,
   toggle,
   filter,
   hitTags,
@@ -400,9 +449,8 @@ function WmChildren({
   onSelect,
   support,
   onRule,
-}: TreeProps & { id: string; path: string[]; open: Set<string>; toggle: (k: string) => void }) {
-  const f = filter.trim().replace(/^\^/, "");
-  const keep = (w: Wme) => !f || w.attr.includes(f);
+}: TreeProps & { id: string; path: string[]; isOpen: (k: string) => boolean; toggle: (k: string) => void }) {
+  const keep = attrFilter(filter);
   const rows: { w: Wme; removed: boolean }[] = [
     ...index
       .children(id)
@@ -416,10 +464,10 @@ function WmChildren({
   return (
     <>
       {rows.map(({ w, removed }) => {
-        const key = `${path.join(".")}|${w.timetag}`;
+        const key = rowKey(path, w);
         const expandable = !removed && !w.acceptable && index.has(w.value);
         const cycle = path.includes(w.value);
-        const isOpen = expandable && !cycle && open.has(key);
+        const isOpen = expandable && !cycle && rowOpen(key);
         const sup = path.length === 1 ? support?.get(`${w.id} ${w.attr} ${w.value}`) : undefined;
         const cls = [
           "wme",
@@ -462,7 +510,7 @@ function WmChildren({
                   index={index}
                   id={w.value}
                   path={[...path, w.value]}
-                  open={open}
+                  isOpen={rowOpen}
                   toggle={toggle}
                   filter={filter}
                   hitTags={hitTags}

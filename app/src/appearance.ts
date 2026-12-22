@@ -1,3 +1,4 @@
+import { inApp, readStored, writeStored } from "./settings";
 import { setRowHeight } from "./TraceView";
 
 /** How the debugger looks: chosen from the Appearance menu, saved in the configuration file. */
@@ -57,10 +58,6 @@ export const DEFAULT_APPEARANCE: Appearance = {
 
 const KEY = "soar-debugger.appearance";
 
-function inApp(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 function normalize(raw: unknown): Appearance {
   const a = { ...DEFAULT_APPEARANCE, ...(raw && typeof raw === "object" ? (raw as Partial<Appearance>) : {}) };
   if (!FONT_SIZES.includes(a.fontSize)) a.fontSize = DEFAULT_APPEARANCE.fontSize;
@@ -71,9 +68,8 @@ function normalize(raw: unknown): Appearance {
 export async function loadAppearance(): Promise<Appearance> {
   try {
     if (inApp()) {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const text = await invoke<string | null>("read_settings");
-      if (text) return normalize((JSON.parse(text) as { appearance?: unknown }).appearance);
+      const { appearance } = await readStored();
+      if (appearance) return normalize(appearance);
     }
     const raw = localStorage.getItem(KEY);
     return normalize(raw ? JSON.parse(raw) : null);
@@ -89,15 +85,7 @@ export async function saveAppearance(a: Appearance): Promise<string | null> {
   } catch {
     // The configuration file still has it in the app.
   }
-  if (!inApp()) return null;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const text = await invoke<string | null>("read_settings");
-    const settings = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    return await invoke<string>("write_settings", { text: JSON.stringify({ ...settings, appearance: a }, null, 2) });
-  } catch {
-    return null;
-  }
+  return inApp() ? writeStored({ appearance: a }) : null;
 }
 
 /** Applies the appearance to the window. */
