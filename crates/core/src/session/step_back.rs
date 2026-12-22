@@ -237,6 +237,7 @@ impl Session {
             thread.previous = None;
             thread.last_run = None;
             thread.rl_series.retain(|s| s.decision <= reached);
+            thread.trace.abandon_after(reached);
             if let Some(journal) = &mut thread.journal {
                 journal.rewind(reached);
             }

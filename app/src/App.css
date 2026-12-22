@@ -32,7 +32,7 @@ button {
 }
 
 button:disabled {
-  color: #8c959f;
+  color: #656d76;
   cursor: default;
 }
 
@@ -405,7 +405,7 @@ button:disabled {
 }
 
 .line .prefix {
-  color: #8c959f;
+  color: #656d76;
 }
 
 .line.hit {
@@ -436,7 +436,7 @@ button:disabled {
 
 .hidden-count,
 .more {
-  color: #8c959f;
+  color: #656d76;
 }
 
 .k-decision {
@@ -451,7 +451,7 @@ button:disabled {
 
 .k-phase,
 .k-subphase {
-  color: #8c959f;
+  color: #656d76;
 }
 
 .k-firing {
@@ -800,7 +800,7 @@ button:disabled {
 }
 
 .muted {
-  color: #8c959f;
+  color: #656d76;
   margin: 0;
 }
 
@@ -938,7 +938,7 @@ a.id.selected,
 }
 
 .timetag {
-  color: #afb8c1;
+  color: #6e7781;
   margin-left: 6px;
   font-size: calc(10 / 13 * 1rem);
 }
@@ -1116,7 +1116,7 @@ a.id.selected,
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 320px 1fr 1fr;
+  grid-template-columns: clamp(320px, 27vw, 460px) 1fr 1fr;
   grid-template-rows: 1fr 210px;
   grid-template-areas:
     "browser view view"
@@ -1207,7 +1207,7 @@ a.id.selected,
 }
 
 .rule-item .count {
-  color: #8c959f;
+  color: #656d76;
 }
 
 .why-not-box {
@@ -1392,7 +1392,7 @@ table.bindings-table {
 
 .history-chart .tick {
   font-size: calc(11 / 13 * 1rem);
-  fill: #8c959f;
+  fill: #656d76;
 }
 
 /* ---- Stage 4: timeline, looking back, breakpoints ---- */
@@ -1559,7 +1559,7 @@ label.check {
 }
 
 .breakpoints li.off .bp-title {
-  color: #8c959f;
+  color: #656d76;
 }
 
 .breakpoints .bp-detail {
@@ -2157,7 +2157,7 @@ textarea:focus-visible {
   left: -15px;
   width: 14px;
   text-align: center;
-  color: #8c959f;
+  color: #656d76;
   font-weight: normal;
 }
 
@@ -2424,4 +2424,323 @@ textarea:focus-visible {
   background: #cf222e;
   flex: none;
   margin-right: 4px;
+}
+
+
+/* ---- Human-factors review, findings 8 to 31 ---- */
+
+/* Small windows: a saved pane size never takes more than its share, so the
+   trace keeps room on a laptop screen. */
+.window.layout-debug {
+  grid-template-columns:
+    min(var(--left-w, 240px), 26vw)
+    minmax(0, 1fr)
+    min(var(--right-w, 380px), 36vw);
+  grid-template-rows: auto minmax(0, 1fr) auto min(var(--bottom-h, 250px), 30vh);
+}
+
+/* The timeline folded to its header: phase strip, Back and the view controls stay. */
+.window.layout-debug.timeline-folded {
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+
+.window.timeline-folded > .splitter-bottom {
+  display: none;
+}
+
+.fold-timeline {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  color: #57606a;
+}
+
+/* While the agent runs, the views that are read at a stop show the last
+   stop: they are dimmed so that they are not taken for the present. */
+.window.is-running > .left,
+.window.is-running > .right,
+.window.is-running > .timeline .timeline-plot {
+  opacity: 0.55;
+  transition: opacity 0.4s 0.3s;
+}
+
+/* The timeline's header wraps as whole groups, so the phase strip's loop
+   never runs under its neighbours. */
+.timeline-panel .panel-head {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.timeline-panel .panel-head > * {
+  flex: none;
+}
+
+/* Layout tabs: a count of what waits there, and the way back. */
+.tab-count {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: #bf8700;
+  color: #fff;
+  font-size: calc(10 / 13 * 1rem);
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+.back-layout {
+  border-color: #54aeff;
+  background: #ddf4ff;
+  color: #0550ae;
+}
+
+/* The session's notices. */
+.messages {
+  position: relative;
+}
+
+.messages .messages-list {
+  top: 100%;
+  bottom: auto;
+  left: auto;
+  right: 0;
+  width: min(520px, 80vw);
+  max-height: 50vh;
+  padding: 4px 8px;
+  z-index: 20;
+}
+
+.messages-list > div {
+  padding: 3px 0;
+  border-bottom: 1px solid #eaeef2;
+  white-space: pre-wrap;
+}
+
+.notice .show-hit {
+  margin-left: 8px;
+  border-color: #cf222e;
+  color: #cf222e;
+  background: #fff;
+  white-space: nowrap;
+}
+
+/* init-soar starts the agent over: set apart from the buttons pressed all the time. */
+.run-controls .init-soar {
+  order: 99;
+  margin-left: 14px;
+}
+
+/* Looking back: the trace line of the decision shown, and what came after it. */
+.line.viewed {
+  background: #fff8c5;
+  box-shadow: inset 3px 0 0 #bf8700;
+}
+
+.line.later {
+  opacity: 0.5;
+}
+
+/* Lines of substates the agent has left (trace search and reading). */
+.line.abandoned {
+  opacity: 0.5;
+  text-decoration: line-through;
+  text-decoration-color: rgb(31 35 40 / 0.35);
+}
+
+/* State stack: add a breakpoint on the selected operator. */
+.goal-stack .stop-on {
+  border: none;
+  background: none;
+  padding: 0 3px;
+  margin-left: 4px;
+  color: #d0d7de;
+  font-size: calc(9 / 13 * 1rem);
+  vertical-align: middle;
+}
+
+.goal-stack .stop-on:hover,
+.goal-stack .stop-on:focus-visible {
+  color: #cf222e;
+}
+
+/* Inspector tabs that show the present while the rest look back. */
+.now-tag {
+  font-size: calc(10 / 13 * 1rem);
+  color: #9a6700;
+  font-weight: 600;
+}
+
+.wm-keep {
+  display: contents;
+}
+
+.wm-keep[hidden] {
+  display: none;
+}
+
+/* Rule names: the beginning gives way, the last part stays in sight. */
+.rule-name {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.rule-name-head {
+  flex: 0 1 auto;
+  min-width: 2.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rule-name-tail {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rule-item .rule-name {
+  display: flex;
+  text-overflow: clip;
+}
+
+.bar-name {
+  max-width: min(340px, 30vw);
+}
+
+/* Links reached with Tab. */
+a[role="link"]:focus-visible,
+.rule-item:focus-visible {
+  outline: 2px solid var(--focus, #0969da);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+a[role="link"] {
+  cursor: pointer;
+}
+
+/* Rule edits: the lines that will change in the file. */
+.edit-preview {
+  border: 1px solid #d4a72c;
+  background: #fff8c5;
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+
+.edit-preview p {
+  margin: 0 0 4px;
+}
+
+.edit-preview .diff {
+  margin: 0 0 6px;
+  padding: 4px 6px;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 3px;
+  max-height: 220px;
+  overflow: auto;
+  font-family: var(--mono);
+}
+
+.diff .add {
+  background: #dafbe1;
+}
+
+.diff .del {
+  background: #ffebe9;
+}
+
+.edit-preview button {
+  margin-right: 6px;
+}
+
+.rule-view > .banner {
+  margin-bottom: 6px;
+}
+
+.chart-note {
+  margin: 0 0 4px;
+}
+
+/* Breakpoints. */
+.bp-list .bp-edit {
+  border: none;
+  background: none;
+  color: #57606a;
+  padding: 0 4px;
+}
+
+/* Start page: the steps in the order they are done. */
+.connect .connect-step {
+  margin: 4px 0 -8px;
+  font-size: calc(13 / 13 * 1rem);
+  color: #57606a;
+  font-weight: 600;
+}
+
+.connect .recent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.connect .check-row {
+  flex-direction: row;
+  align-items: flex-start;
+  color: inherit;
+}
+
+.connect .check-row input {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+}
+
+.connect-error p {
+  margin: 0 0 4px;
+}
+
+.connect-error .advice {
+  font-weight: 600;
+}
+
+/* Low-priority findings. */
+.run-n .run-unit {
+  color: #57606a;
+  padding: 0 4px 0 2px;
+}
+
+.timeline-plot .lane-label .error-label {
+  fill: #cf222e;
+}
+
+/* The working-memory graph spread over the trace. */
+.window > .right.wide-graph {
+  grid-column: 2 / -1;
+  z-index: 4;
+}
+
+.settings-view .program,
+.program {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.program input {
+  flex: 1;
+  min-width: 0;
+  max-width: 520px;
+}
+
+.inspector .tabs button {
+  white-space: nowrap;
+}
+
+.inspector .tabs {
+  flex-wrap: wrap;
 }

@@ -1,5 +1,7 @@
+import { startAdvice } from "./ConnectPanel";
+import { splitRuleName } from "./links";
 import { describe, expect, it } from "vitest";
-import { alignMatch, shownMatches, filterRules, firingsByDecision, groupByFile, matchSummary, namedVariables, type Matches, type RuleInfo } from "./rules";
+import { alignMatch, shownMatches, filterRules, firingsByDecision, groupByFile, lineDiff, matchSummary, namedVariables, type Matches, type RuleInfo } from "./rules";
 
 const rules: RuleInfo[] = [
   { name: "a*propose*x", kind: "user", role: "propose", file: "/p/a.soar", line: 9, firings: 3 },
@@ -88,5 +90,25 @@ describe("rules", () => {
       { decision: 1, count: 2, index: 4 },
       { decision: 5, count: 1, index: 20 },
     ]);
+  });
+
+  it("finds the lines an edit changes", () => {
+    const before = "sp {r\n   (state <s> ^a 1)\n-->\n   (halt)}\n";
+    const after = "sp {r\n   (state <s> ^a 1)\n-->\n   (write |x|)\n   (halt)}";
+    expect(lineDiff(before, after).filter((l) => l.kind !== "same")).toEqual([{ kind: "add", text: "   (write |x|)" }]);
+    expect(lineDiff("a\nb\nc", "a\nc").map((l) => l.kind)).toEqual(["same", "del", "same"]);
+    expect(lineDiff("a", "a  ").every((l) => l.kind === "same")).toBe(true);
+  });
+
+  it("splits a rule name before its last part", () => {
+    expect(splitRuleName("evaluate-operator*elaborate*state")).toEqual(["evaluate-operator*elaborate*", "state"]);
+    expect(splitRuleName("plain")).toEqual(["", "plain"]);
+    expect(splitRuleName("ends*")).toEqual(["", "ends*"]);
+  });
+
+  it("explains the start failures a newcomer meets", () => {
+    expect(startAdvice("could not start soar: No such file or directory (os error 2)")).toMatch(/not found/);
+    expect(startAdvice("Connection refused (os error 111)")).toMatch(/listening/);
+    expect(startAdvice("something else")).toBeNull();
   });
 });

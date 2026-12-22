@@ -502,7 +502,8 @@ describe("App", () => {
     expect(evaluated(core)).toEqual([]);
     act(() => core.emit("stopped", { reason: "pause", soar: { decisions: { "1": 5 } } }));
     await waitFor(() => expect(evaluated(core)).toEqual(["print s1"]));
-    expect(screen.getByText("Decision 5")).toBeTruthy();
+    // The counter then follows the agent's own count, read with its state.
+    expect(document.querySelector(".decision")?.textContent).toMatch(/^Decision \d/);
   });
 
   it("folds a command's output", async () => {
@@ -699,7 +700,7 @@ describe("App", () => {
     // Filter to rules that never fired.
     fireEvent.click(within(browser).getByRole("button", { name: "never fired" }));
     expect(within(browser).queryByText("wj*propose*fill")).toBeNull();
-    fireEvent.click(within(browser).getByText("wj*detect*goal"));
+    fireEvent.click(within(browser).getByTitle("wj*detect*goal"));
     const view = screen.getByRole("region", { name: "Rule view" });
     await waitFor(() => expect(view.textContent).toContain("Does not match: condition 2 has no match"));
     expect(view.querySelector("tr.failing")?.textContent).toContain("(J2 ^contents 0)");
@@ -715,7 +716,13 @@ describe("App", () => {
     const text = within(view).getByLabelText("Rule text") as HTMLTextAreaElement;
     expect(text.value).toContain("(halt)}");
     fireEvent.change(text, { target: { value: text.value.replace("(halt)", "(write done)") } });
-    fireEvent.click(within(view).getByRole("button", { name: "Enter and save to file" }));
+    // The changed lines are shown before the file is written.
+    fireEvent.click(within(view).getByRole("button", { name: "Enter and save to file…" }));
+    const changes = within(view).getByRole("region", { name: "Changes to the file" });
+    expect(changes.textContent).toContain("− ");
+    expect(changes.textContent).toContain("(write done)");
+    expect(core.requests.some((r) => r.command === "soar/ruleEdit")).toBe(false);
+    fireEvent.click(within(changes).getByRole("button", { name: "Save to wj.soar" }));
     await waitFor(() => expect(screen.getByRole("note").textContent).toContain("saved to /agents/wj.soar"));
     const edit = core.requests.find((r) => r.command === "soar/ruleEdit");
     expect(edit?.arguments).toMatchObject({ writeToFile: true, text: expect.stringContaining("(write done)") as unknown });
@@ -729,7 +736,7 @@ describe("App", () => {
     fireEvent.click(within(stack).getByText("O1"));
     const inspector = screen.getByRole("region", { name: "Inspector" });
     await waitFor(() => expect(inspector.textContent).toContain("fake*propose*wait"));
-    fireEvent.click(within(inspector).getByText("fake*propose*wait"));
+    fireEvent.click(within(inspector).getByRole("link", { name: "fake*propose*wait" }));
     const view = await screen.findByRole("region", { name: "Rule view" });
     await waitFor(() => expect(view.textContent).toContain("Matches now: 1 instantiation."));
     const bindings = screen.getByRole("region", { name: "Instantiations" });
@@ -828,12 +835,12 @@ describe("App", () => {
     expect(record.disabled).toBe(false);
   });
 
-  it("orders the start page: kernels, then the agent to load, then attach", async () => {
+  it("orders the start page: the agent to load, then kernels, then attach", async () => {
     render(<App transport={fakeCore()} />);
     const buttons = (await screen.findAllByRole("button"))
       .map((b) => b.textContent)
       .filter((t) => t?.startsWith("Start") || t === "Attach" || t === "Browse…");
-    expect(buttons).toEqual(["Start CSoar", "Start Soar-Rust", "Browse…", "Browse…", "Attach"]);
+    expect(buttons).toEqual(["Browse…", "Start CSoar", "Start Soar-Rust", "Browse…", "Attach"]);
     expect(screen.queryByText(/demo kernel/)).toBeNull();
   });
 
@@ -934,7 +941,7 @@ describe("App", () => {
     const timeline = screen.getByRole("region", { name: "Decision timeline" });
     await waitFor(() => expect(timeline.querySelector(".memory-mark")).not.toBeNull());
 
-    fireEvent.click(screen.getByRole("tab", { name: "Memories" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Memories & statistics" }));
     const tabs = screen.getByRole("tablist", { name: "Memories" });
     await within(tabs).findByRole("tab", { name: "Semantic memory" });
     // No episodic memory in this kernel; chunking is there but off.
@@ -943,7 +950,7 @@ describe("App", () => {
 
     // Statistics first: cards, firings per rule, and saving a summary.
     await screen.findByText("Rule firings");
-    expect(screen.getAllByText("fake*propose*wait").length).toBeGreaterThan(0);
+    expect(screen.getAllByTitle("fake*propose*wait").length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText("Run label"), { target: { value: "v1" } });
     fireEvent.click(screen.getByRole("button", { name: "Save run summary" }));
     await screen.findByText(/Run summary saved to/);
@@ -967,7 +974,7 @@ describe("App", () => {
     expect(screen.getByRole("img", { name: "RL values over decisions" }).querySelector("polyline")).not.toBeNull();
 
     // A rule's name anywhere opens it in the Rules layout.
-    fireEvent.click(within(screen.getByRole("cell", { name: "rl*right" })).getByText("rl*right"));
+    fireEvent.click(screen.getByRole("link", { name: "rl*right" }));
     expect(screen.getByRole("tab", { name: "Rules" }).getAttribute("aria-selected")).toBe("true");
     const view = await screen.findByRole("region", { name: "Rule view" });
     await waitFor(() => expect(view.textContent).toContain("rl*right"));
@@ -975,7 +982,7 @@ describe("App", () => {
 
   it("lists datamap issues with their rules, and coverage", async () => {
     await attached();
-    fireEvent.click(screen.getByRole("tab", { name: "Datamap" }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Datamap/ }));
     const issues = await screen.findByRole("region", { name: "Datamap issues" });
     await within(issues).findByText("top state ^count");
     expect(within(issues).getByText("wrong value")).toBeTruthy();
@@ -989,7 +996,7 @@ describe("App", () => {
 
     // The rule that made the WME opens in the Rules layout.
     fireEvent.click(screen.getByRole("tab", { name: "Issues (1)" }));
-    fireEvent.click(await screen.findByText("count*up"));
+    fireEvent.click(await screen.findByRole("link", { name: "count*up" }));
     expect(screen.getByRole("tab", { name: "Rules" }).getAttribute("aria-selected")).toBe("true");
   });
 

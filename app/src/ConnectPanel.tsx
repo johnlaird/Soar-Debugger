@@ -15,6 +15,40 @@ export interface ConnectSettings {
   checkpoint: string;
 }
 
+const RECENT_KEY = "soar-debugger.recentAgents";
+
+function loadRecent(): string[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Puts an agent file at the head of the recent list. */
+function remember(path: string) {
+  if (!path) return;
+  try {
+    const next = [path, ...loadRecent().filter((p) => p !== path)].slice(0, 6);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // Then there is no recent list.
+  }
+}
+
+/**
+ * What to do about a failed start, for the failures a newcomer meets first.
+ * The core's own message follows it.
+ */
+export function startAdvice(error: string): string | null {
+  if (/could not start/i.test(error) && /not found|no such file|cannot find|os error 2\b/i.test(error))
+    return "Soar's program was not found. Choose it with Program… (or the Soar install folder with Folder…) under Start CSoar, or start Soar-Rust, which needs no install.";
+  if (/connection refused|os error (111|10061)\b/i.test(error))
+    return "Nothing is listening at that host and port. Start the kernel or its environment first, or check the port (Soar's default is 12121).";
+  return null;
+}
+
 function load(): ConnectSettings {
   const defaults = {
     host: "127.0.0.1",
@@ -60,6 +94,8 @@ interface Props {
  */
 export function ConnectPanel({ busy, error, onConnect }: Props) {
   const [s, setS] = useState<ConnectSettings>(load);
+  const [recent] = useState(loadRecent);
+  const advice = error ? startAdvice(error) : null;
   const update = (patch: Partial<ConnectSettings>) => {
     const next = { ...s, ...patch };
     setS(next);
@@ -90,6 +126,7 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
   const embed = (kernel: EmbeddedKernel) => (e: FormEvent) => {
     e.preventDefault();
     const source = soarPath(s.source);
+    remember(s.source.trim());
     const rustPath = (s.soarRustPath ?? "").trim();
     onConnect({
       command: "launch",
@@ -103,6 +140,7 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
   const launch = (e: FormEvent) => {
     e.preventDefault();
     const source = soarPath(s.source);
+    remember(s.source.trim());
     onConnect({
       command: "launch",
       args: { soarPath: s.soarPath.trim(), ...(source ? { source } : {}) },
@@ -112,6 +150,41 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
   return (
     <div className="connect">
       <h1>Connect to Soar</h1>
+      <div className="card">
+        <h2>1. Agent to load</h2>
+        <p className="muted">
+          The Soar file the kernel you start below will load. Leave it empty to start with no rules; you can also load
+          files later with Source….
+        </p>
+        <div className="path-row">
+          <input
+            aria-label="Source file"
+            value={s.source}
+            placeholder="none: start an empty agent"
+            onChange={(e) => update({ source: e.target.value })}
+          />
+          <button type="button" onClick={() => void browse("soar-file", "Choose a Soar file to load")}>
+            Browse…
+          </button>
+        </div>
+        {recent.length > 0 && (
+          <div className="recent">
+            <span className="muted">Recent:</span>
+            {recent.map((path) => (
+              <button
+                key={path}
+                type="button"
+                className={`chip ${path === s.source ? "on" : ""}`}
+                title={path}
+                onClick={() => update({ source: path })}
+              >
+                {path.split(/[\\/]/).slice(-2).join("/")}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <h2 className="connect-step">2. Start a kernel</h2>
       <div className="connect-row">
         <form onSubmit={launch} className="card">
           <h2>Start CSoar</h2>
@@ -169,30 +242,14 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
           </div>
           <label className="check-row">
             <input type="checkbox" checked={s.builtIn ?? false} onChange={(e) => update({ builtIn: e.target.checked })} />
-            Use the copy built into the debugger instead (also used when none is installed)
+            <span>Use the copy built into the debugger instead (also used when none is installed)</span>
           </label>
           <button type="submit" disabled={busy}>
             Start Soar-Rust
           </button>
         </form>
       </div>
-      <div className="card">
-        <h2>Agent to load</h2>
-        <p className="muted">
-          Sourced into the kernel you start above. You can also load files later with Source….
-        </p>
-        <div className="path-row">
-          <input
-            aria-label="Source file"
-            value={s.source}
-            placeholder="none: start an empty agent"
-            onChange={(e) => update({ source: e.target.value })}
-          />
-          <button type="button" onClick={() => void browse("soar-file", "Choose a Soar file to load")}>
-            Browse…
-          </button>
-        </div>
-      </div>
+      <h2 className="connect-step">Or</h2>
       <form onSubmit={resume} className="card">
         <h2>Resume from a checkpoint</h2>
         <p className="muted">
@@ -237,9 +294,10 @@ export function ConnectPanel({ busy, error, onConnect }: Props) {
       </form>
       {busy && <p className="muted">Connecting…</p>}
       {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
+        <div className="error connect-error" role="alert">
+          {advice && <p className="advice">{advice}</p>}
+          <p className={advice ? "muted" : ""}>{error}</p>
+        </div>
       )}
     </div>
   );

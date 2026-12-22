@@ -137,7 +137,72 @@ export function SettingsView({ appearance, client, threadId, version, onCommand,
           </select>
         </label>
       </section>
+      <Programs />
       {appearance}
     </div>
+  );
+}
+
+const VISUAL_SOAR_KEY = "soar-debugger.visualSoar";
+const CONNECT_KEY = "soar-debugger.connect";
+
+function connectSettings(): Record<string, unknown> {
+  try {
+    return JSON.parse(localStorage.getItem(CONNECT_KEY) ?? "{}") as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+/** The programs the debugger starts: kept on this computer, like the start page's fields. */
+function Programs() {
+  const [visualSoar, setVisualSoar] = useState(() => localStorage.getItem(VISUAL_SOAR_KEY) ?? "");
+  const [soar, setSoar] = useState(() => {
+    const path = connectSettings().soarPath;
+    return typeof path === "string" ? path : "soar";
+  });
+  const save = (key: string, value: string) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Then the choice lasts for this session only.
+    }
+  };
+  return (
+    <section className="panel" aria-label="Programs">
+      <h2>Programs</h2>
+      <label className="program">
+        Visual Soar
+        <input
+          aria-label="Visual Soar program"
+          placeholder="/path/to/VisualSoar.sh"
+          value={visualSoar}
+          onChange={(e) => {
+            setVisualSoar(e.target.value);
+            save(VISUAL_SOAR_KEY, e.target.value);
+          }}
+        />
+      </label>
+      <p className="hint">
+        Used by the Visual Soar button in the Rules layout. Empty: rules open in the system editor. A launcher, a .jar
+        or a command with {"{project}"}, {"{file}"} and {"{line}"} opens Visual Soar.
+      </p>
+      <label className="program">
+        Soar (CSoar)
+        <input
+          aria-label="Soar program or install folder"
+          placeholder="soar"
+          value={soar}
+          onChange={(e) => {
+            setSoar(e.target.value);
+            save(CONNECT_KEY, JSON.stringify({ ...connectSettings(), soarPath: e.target.value }));
+          }}
+        />
+      </label>
+      <p className="hint">
+        The <code>soar</code> program, or the Soar install folder, that Start CSoar on the start page runs. It is used
+        the next time a kernel is started.
+      </p>
+    </section>
   );
 }

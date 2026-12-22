@@ -203,6 +203,10 @@ pub struct TraceRecord {
     /// (the header owns everything up to the end of the trace so far).
     #[serde(skip)]
     end: Option<u64>,
+    /// The agent was stepped back to before this line: what it shows was
+    /// undone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abandoned: bool,
 }
 
 impl TraceRecord {
@@ -303,6 +307,20 @@ impl TraceStore {
 
     pub fn current_decision(&self) -> u64 {
         self.decision
+    }
+
+    /// Marks the lines after `decision` as undone (the agent was stepped
+    /// back to it), and counts from that decision again.
+    pub fn abandon_after(&mut self, decision: u64) {
+        for r in self.records.iter_mut().rev() {
+            if r.abandoned {
+                continue;
+            }
+            if r.decision <= decision {
+                break;
+            }
+            r.abandoned = true;
+        }
     }
 
     /// The latest trace line that created state `id`: its index and decision.
@@ -416,6 +434,7 @@ impl TraceStore {
             wme: item.wme,
             parent: self.open.last().copied(),
             end: None,
+            abandoned: false,
         });
         if kind.is_header() {
             self.open.push(index);
@@ -678,6 +697,23 @@ mod tests {
         assert_eq!(t.get(9).unwrap().decision, 4);
         assert_eq!(t.get(9).unwrap().depth, 3);
         assert_eq!(t.ancestors(9), vec![6, 7, 8]);
+    }
+
+    #[test]
+    fn marks_lines_undone_by_a_step_back() {
+        let mut t = sample();
+        t.abandon_after(3);
+        let undone: Vec<u64> = (0..t.len())
+            .filter(|&i| t.get(i).unwrap().abandoned)
+            .collect();
+        assert_eq!(undone, vec![8, 9, 10], "the lines of decisions 4 and 5");
+        // What runs next is not undone, and an earlier mark stays.
+        t.push(TraceItem::operator(4, 1, "O9", "again"));
+        t.abandon_after(4);
+        assert!(!t.get(11).unwrap().abandoned);
+        assert!(t.get(10).unwrap().abandoned);
+        let json = serde_json::to_value(t.get(0).unwrap()).unwrap();
+        assert!(json.get("abandoned").is_none(), "only sent when set");
     }
 
     #[test]

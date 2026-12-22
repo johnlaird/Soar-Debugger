@@ -80,6 +80,8 @@ export function Timeline({
   phase,
   fast = false,
   stepBack,
+  folded = false,
+  onFold,
 }: {
   client: CoreClient;
   threadId: number;
@@ -97,6 +99,9 @@ export function Timeline({
   fast?: boolean;
   /** The step-back buttons, shown after the phases (Soar-Rust only). */
   stepBack?: React.ReactNode;
+  /** Only the header shows, to leave the room to the trace. */
+  folded?: boolean;
+  onFold?: (folded: boolean) => void;
 }) {
   const [span, setSpan] = useState(50);
   const [view, setView] = useState<HistoryView | null>(null);
@@ -210,6 +215,17 @@ export function Timeline({
   return (
     <section className="panel timeline-panel" aria-label="Decision timeline">
       <div className="panel-head">
+        {onFold && (
+          <button
+            type="button"
+            className="fold-timeline"
+            aria-expanded={!folded}
+            title={folded ? "Show the timeline" : "Hide the timeline's lanes, to give the trace more room"}
+            onClick={() => onFold(!folded)}
+          >
+            {folded ? "▸" : "▾"}
+          </button>
+        )}
         <h2>Decision timeline</h2>
         <PhaseStrip phase={phase} />
         {stepBack && (
@@ -271,13 +287,14 @@ export function Timeline({
       {error && <p className="error">{error}</p>}
       {view && view.gaps.length > 0 && (
         <p className="muted gaps">
-          The recording disagreed with the kernel at decision{view.gaps.length > 1 ? "s" : ""}{" "}
-          {view.gaps.slice(-5).join(", ")} (a command changed working memory, or recording was off); earlier views may
-          be inexact there.
+          Not everything was recorded up to decision{view.gaps.length > 1 ? "s" : ""} {view.gaps.slice(-5).join(", ")}
+          : Fast Execution or the record switch was off, or a command changed working memory. Looking back before{" "}
+          {view.gaps.length > 1 ? "those points" : "that point"} may be inexact.
         </p>
       )}
       <div
         className="timeline-plot"
+        hidden={folded}
         ref={box}
         onScroll={onScroll}
         tabIndex={0}
@@ -299,7 +316,14 @@ export function Timeline({
                 </text>
               ))}
               <text x={4} y={outputY + 15} className="lane-label">
-                output
+                {shown.some((r) => (r.errors ?? []).length > 0) ? (
+                  <>
+                    out · <tspan className="error-label">error</tspan>
+                    <title>Output commands (dark marks) and errors the kernel printed (red marks)</title>
+                  </>
+                ) : (
+                  "output"
+                )}
               </text>
               {hasMemory && (
                 <text x={4} y={memoryY + 15} className="lane-label">

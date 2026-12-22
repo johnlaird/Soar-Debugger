@@ -242,3 +242,41 @@ export function firingsByDecision(history: Firing[]): { decision: number; count:
   }
   return out;
 }
+
+/** One line of a comparison: kept, taken out or put in. */
+export interface DiffLine {
+  kind: "same" | "del" | "add";
+  text: string;
+}
+
+/**
+ * The lines that differ between two texts, in order (longest common
+ * subsequence; rules are short, so the quadratic table is fine).
+ */
+export function lineDiff(before: string, after: string): DiffLine[] {
+  const a = before.replace(/\s+$/, "").split("\n");
+  const b = after.replace(/\s+$/, "").split("\n");
+  const same = (i: number, j: number) => (a[i] ?? "").trimEnd() === (b[j] ?? "").trimEnd();
+  // t(i, j): the longest common run of lines of a from i and b from j.
+  const width = b.length + 1;
+  const table = new Array<number>((a.length + 1) * width).fill(0);
+  const t = (i: number, j: number) => table[i * width + j] ?? 0;
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      table[i * width + j] = same(i, j) ? t(i + 1, j + 1) + 1 : Math.max(t(i + 1, j), t(i, j + 1));
+  const out: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && same(i, j)) {
+      out.push({ kind: "same", text: b[j] ?? "" });
+      i++;
+      j++;
+    } else if (j >= b.length || (i < a.length && t(i + 1, j) >= t(i, j + 1))) {
+      out.push({ kind: "del", text: a[i++] ?? "" });
+    } else {
+      out.push({ kind: "add", text: b[j++] ?? "" });
+    }
+  }
+  return out;
+}

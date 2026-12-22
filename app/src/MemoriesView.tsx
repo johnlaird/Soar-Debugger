@@ -5,6 +5,7 @@
 // A module's tab appears only when the kernel has it. See docs/design,
 // "Long-term memories, learning and statistics".
 
+import { RuleName, act } from "./links";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { HistoryView } from "./history";
 import {
@@ -64,8 +65,8 @@ interface Props {
 /** A rule's name that opens it in the Rules layout. */
 export function RuleLink({ name, onRule }: { name: string; onRule: (name: string) => void }) {
   return (
-    <a className="rule mono" onClick={() => onRule(name)} title="Open this rule in the Rules layout">
-      {name}
+    <a className="rule mono" {...act(() => onRule(name))} title={`${name}\nOpen this rule in the Rules layout`}>
+      <RuleName name={name} />
     </a>
   );
 }
@@ -459,7 +460,8 @@ function RlValues({
   if (!data) return <p className="muted">Reading RL values…</p>;
   return (
     <div className="rl">
-      <p className="muted small">Values are sampled each time the agent stops, from when this view was first opened.</p>
+      <p className="muted small">Values are sampled each time the agent stops, from when the Memories layout was first opened in this session.
+        Earlier changes are not in the chart.</p>
       <LineChart lines={lines.filter((l) => visible.includes(l.name))} label="RL values over decisions" />
       <table className="data-table">
         <thead>

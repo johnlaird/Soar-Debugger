@@ -108,6 +108,12 @@ interface Props {
   foldFlags?: FoldFlags;
   /** Changes when a command is entered: the view goes to the end to show it. */
   toEnd?: number;
+  /** The earlier decision being looked back at: its lines are marked, later ones dimmed. */
+  viewing?: number | null;
+  /** Told the decision the trace has reached, each time it is read. */
+  onDecision?: (decision: number) => void;
+  /** Told the agent's watch level (null: settings that are no plain level). */
+  onWatch?: (level: number | null) => void;
 }
 
 /**
@@ -128,6 +134,9 @@ export function TraceView({
   extras = DEFAULT_EXTRAS,
   foldFlags = FOLD_DEFAULT,
   toEnd = 0,
+  viewing = null,
+  onDecision,
+  onWatch,
 }: Props) {
   // The agent's watch settings, as the core last reported them.
   const [watch, setWatch] = useState<WatchSettings | null>(null);
@@ -218,6 +227,7 @@ export function TraceView({
         if (seq !== fetchSeq.current) return;
         const reported = w.userTrace ?? null;
         setWatch((old) => (JSON.stringify(old) === JSON.stringify(reported) ? old : reported));
+        onDecision?.(w.decision);
         const map = new Map<number, TraceRow>();
         w.rows.forEach((r, i) => map.set(w.start + i, r));
         setTotal(w.total);
@@ -226,8 +236,12 @@ export function TraceView({
         if (seq === fetchSeq.current) onNotice(String(e));
       }
     },
-    [client, threadId, view, nothingShown, visibleCount, onNotice],
+    [client, threadId, view, nothingShown, visibleCount, onNotice, onDecision],
   );
+
+  useEffect(() => {
+    if (watch) onWatch?.(watchLevel(watch));
+  }, [watch, onWatch]);
 
   // Refetch when the trace or the view changes.
   useEffect(() => {
@@ -312,6 +326,16 @@ export function TraceView({
     });
   };
 
+  /** One past the trace line at the bottom of the view, if it has been read. */
+  const bottomIndex = (): number | undefined => {
+    const bottom = Math.floor((scrollTop + height) / ROW_HEIGHT);
+    for (let i = Math.min(bottom, total - 1); i >= 0 && i > bottom - 200; i--) {
+      const r = rows.get(i);
+      if (r) return r.index + 1;
+    }
+    return undefined;
+  };
+
   const search = async (backwards: boolean) => {
     if (!query) return;
     try {
@@ -319,8 +343,10 @@ export function TraceView({
         threadId,
         query,
         by: searchBy,
-        from: hit?.index ?? undefined,
-        backwards,
+        // A new search looks back from the lines on screen, where the user
+        // is reading; the arrows then move from match to match.
+        from: hit?.index ?? bottomIndex(),
+        backwards: hit ? backwards : true,
         view,
       });
       setHit(r);
@@ -446,6 +472,7 @@ export function TraceView({
               row={r}
               top={pos * ROW_HEIGHT}
               isHit={hit?.index === r.index}
+              when={viewing === null ? undefined : r.decision === viewing ? "viewed" : r.decision > viewing ? "later" : undefined}
               onToggle={() => toggleFold(r.index)}
               onCommand={onCommand}
               onOpenFile={(path, line) =>
@@ -478,6 +505,8 @@ interface LineProps {
   row: TraceRow;
   top: number;
   isHit: boolean;
+  /** While looking back: the line is of the decision viewed, or of a later one. */
+  when?: "viewed" | "later";
   onToggle: () => void;
   onCommand: (command: string) => void;
   onOpenFile: (path: string, line: number) => void;
@@ -492,6 +521,7 @@ function TraceLine({
   row,
   top,
   isHit,
+  when,
   onToggle,
   onCommand,
   onOpenFile,
@@ -552,9 +582,11 @@ function TraceLine({
   }
   return (
     <div
-      className={`line k-${row.kind}${isHit ? " hit" : ""}`}
+      className={`line k-${row.kind}${isHit ? " hit" : ""}${when ? ` ${when}` : ""}${row.abandoned ? " abandoned" : ""}`}
       style={{ top, paddingLeft: 4 + Math.min(row.level, MAX_INDENT) * INDENT }}
-      title={more.length > 0 ? row.text : undefined}
+      title={
+        more.length > 0 ? row.text : row.abandoned ? "Undone: the agent was stepped back to before this line" : undefined
+      }
       data-index={row.index}
     >
       {row.foldable ? (

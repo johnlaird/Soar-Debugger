@@ -24,8 +24,8 @@ function load(): Breakpoint[] {
 export interface BreakpointStore {
   list: Breakpoint[];
   error: string | null;
-  /** Replaces the whole list in the core, and saves it. */
-  send: (next: Breakpoint[]) => void;
+  /** Replaces the whole list in the core, and saves it. Resolves to whether the core took it. */
+  send: (next: Breakpoint[]) => Promise<boolean>;
 }
 
 /**
@@ -44,16 +44,19 @@ export function useBreakpoints(client: CoreClient, active: boolean, version: num
   }, [list]);
 
   const send = useCallback(
-    (next: Breakpoint[]) => {
+    (next: Breakpoint[]) =>
       client
         .request<{ breakpoints: Breakpoint[] }>("soar/setBreakpoints", { breakpoints: next })
         .then((r) => {
           setList(r.breakpoints);
           setError(null);
           localStorage.setItem(STORAGE_KEY, JSON.stringify(r.breakpoints));
+          return true;
         })
-        .catch((e: unknown) => setError(String(e)));
-    },
+        .catch((e: unknown) => {
+          setError(String(e).replace(/^Error: /, ""));
+          return false;
+        }),
     [client],
   );
 
@@ -66,7 +69,7 @@ export function useBreakpoints(client: CoreClient, active: boolean, version: num
     }
     if (!sent.current) {
       sent.current = true;
-      send(latest.current.map((b) => ({ ...b, id: undefined, hits: undefined })));
+      void send(latest.current.map((b) => ({ ...b, id: undefined, hits: undefined })));
       return;
     }
     client
@@ -86,14 +89,20 @@ export function BreakpointsPanel({
   store,
   lastHit,
   onShowDecision,
+  delayedStop,
 }: {
   store: BreakpointStore;
+  /** The kernel stops a phase or two after a hit (Soar 9.6 over SML). */
+  delayedStop?: boolean;
   lastHit: Hit | null;
   onShowDecision: (decision: number) => void;
 }) {
   const { list, error: sendError, send } = store;
   const [adding, setAdding] = useState<BreakpointCondition["kind"] | null>(null);
+  // The breakpoint being changed (its place in the list), in the same form.
+  const [changing, setChanging] = useState<number | null>(null);
   const error = sendError;
+  const close = () => (setAdding(null), setChanging(null));
 
   return (
     <section className="panel breakpoints" aria-label="Breakpoints">
@@ -107,15 +116,22 @@ export function BreakpointsPanel({
       </div>
       {adding !== null && (
         <AddBreakpoint
+          key={changing ?? "new"}
           kind={adding}
+          initial={changing !== null ? list[changing] : undefined}
           onKind={setAdding}
-          onCancel={() => setAdding(null)}
+          onCancel={close}
           onAdd={(c) => {
-            setAdding(null);
-            send([...list, { ...c, enabled: true }]);
+            // The form stays, with what was typed, until the core accepts it.
+            const next =
+              changing !== null
+                ? list.map((o, i) => (i === changing ? { ...c, enabled: o.enabled } : o))
+                : [...list, { ...c, enabled: true }];
+            void send(next).then((ok) => ok && close());
           }}
         />
       )}
+      {adding !== null && error && <p className="error">{error}</p>}
       {list.length === 0 && adding === null && (
         <p className="muted">No breakpoints. Add one to stop on an operator, a rule, a WME, an impasse or output.</p>
       )}
@@ -137,9 +153,23 @@ export function BreakpointsPanel({
                 role="switch"
                 aria-label={`Enable ${title}`}
                 checked={b.enabled}
-                onChange={(e) => send(list.map((o) => (o === b ? { ...o, enabled: e.target.checked } : o)))}
+                onChange={(e) => void send(list.map((o) => (o === b ? { ...o, enabled: e.target.checked } : o)))}
               />
-              <button type="button" aria-label={`Remove ${title}`} onClick={() => send(list.filter((o) => o !== b))}>
+              <button
+                type="button"
+                className="bp-edit"
+                aria-label={`Change ${title}`}
+                title="Change this breakpoint"
+                onClick={() => (setChanging(i), setAdding(b.kind))}
+              >
+                ✎
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove ${title}`}
+                title="Remove this breakpoint"
+                onClick={() => (close(), void send(list.filter((o) => o !== b)))}
+              >
                 ×
               </button>
             </li>
@@ -154,28 +184,37 @@ export function BreakpointsPanel({
           </a>
         </div>
       )}
-      {error && <p className="error">{error}</p>}
-      <p className="muted small">
-        With Soar 9.6 the run stops a phase or two after the hit; the hit is marked at its decision.
-      </p>
+      {adding === null && error && <p className="error">{error}</p>}
+      {delayedStop && list.length > 0 && (
+        <p className="muted small">
+          With Soar 9.6 the run stops a phase or two after the hit; the hit is marked at its decision.
+        </p>
+      )}
     </section>
   );
 }
 
 function AddBreakpoint({
   kind,
+  initial,
   onKind,
   onAdd,
   onCancel,
 }: {
   kind: BreakpointCondition["kind"];
+  /** A breakpoint to change; none adds a new one. */
+  initial?: BreakpointCondition;
   onKind: (k: BreakpointCondition["kind"]) => void;
   onAdd: (c: BreakpointCondition) => void;
   onCancel: () => void;
 }) {
-  const [text, setText] = useState("");
-  const [number, setNumber] = useState("");
-  const [flag, setFlag] = useState(false);
+  const start = initial as { name?: string; pattern?: string; impasse?: string } | undefined;
+  const startNumber = initial as { decision?: number; minDepth?: number; count?: number } | undefined;
+  const [text, setText] = useState(start?.name ?? start?.pattern ?? start?.impasse ?? "");
+  const [number, setNumber] = useState(
+    String(startNumber?.decision ?? startNumber?.minDepth ?? startNumber?.count ?? ""),
+  );
+  const [flag, setFlag] = useState(initial?.kind === "wme" && initial.disappears === true);
   const n = Number.parseInt(number, 10);
 
   const condition = (): BreakpointCondition | null => {
@@ -229,7 +268,13 @@ function AddBreakpoint({
         ))}
       </select>
       {textLabel[kind] && (
-        <input aria-label={textLabel[kind]} placeholder={textLabel[kind]} value={text} onChange={(e) => setText(e.target.value)} />
+        <input
+          aria-label={textLabel[kind]}
+          placeholder={textLabel[kind]}
+          value={text}
+          autoFocus
+          onChange={(e) => setText(e.target.value)}
+        />
       )}
       {numberLabel[kind] && (
         <input
@@ -247,7 +292,7 @@ function AddBreakpoint({
         </label>
       )}
       <button type="submit" disabled={condition() === null}>
-        Add
+        {initial ? "Change" : "Add"}
       </button>
       <button type="button" onClick={onCancel}>
         Cancel

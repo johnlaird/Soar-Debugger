@@ -231,6 +231,23 @@ impl Session {
                 }
             }
             h.reverse();
+            // The recorded history has every firing, whatever the watch
+            // level showed; the trace has only the lines it kept.
+            let recorded = thread.history.rule_firings(name);
+            let recorded_total: usize = recorded.iter().map(|f| f.1 as usize).sum();
+            if recorded_total > h.len() {
+                let mut all = Vec::new();
+                'rule: for &(decision, count, index) in recorded.iter().rev() {
+                    for _ in 0..count {
+                        all.push(json!({ "decision": decision, "index": index, "depth": 0 }));
+                        if all.len() == MAX_HISTORY {
+                            break 'rule;
+                        }
+                    }
+                }
+                all.reverse();
+                h = all;
+            }
             h
         };
         Ok(json!({
