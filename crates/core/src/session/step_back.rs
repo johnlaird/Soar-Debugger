@@ -5,6 +5,7 @@
 //! | --- | --- |
 //! | `launch` `{kernel: "soar-rust", soarRustPath?, builtIn?, agent?, source?, snapshotEvery?, snapshotsKept?}` | starts the newest installed Soar-Rust (`soar-sml`, or the one at `soarRustPath`) and attaches to it; with `builtIn`, or when none is installed, runs the copy built into the debugger; then sources the files |
 //! | `stepBack` `{threadId}` | back one decision |
+//! | `soar/backTarget` `{threadId}` | where `reverseContinue` would go: `{decision, breakpoint, now}` |
 //! | `reverseContinue` `{threadId}` | back to the latest earlier decision where a breakpoint was hit, or to the earliest one that can be restored |
 //! | `soar/restoreTo` `{threadId, decision}` | back to the end of `decision` |
 //! | `soar/snapshots` `{threadId}` | the decisions with snapshots, and the earliest that can be restored |
@@ -30,6 +31,9 @@ impl Session {
         Some(match req.command.as_str() {
             "stepBack" => self.step_back(req),
             "reverseContinue" => self.reverse_continue(req),
+            "soar/backTarget" => self
+                .back_target(req)
+                .map(|(d, hit, now)| json!({ "decision": d, "breakpoint": hit, "now": now })),
             "soar/restoreTo" => {
                 let Some(d) = req.arguments.get("decision").and_then(Value::as_u64) else {
                     return Some(Err("soar/restoreTo needs a decision".to_owned()));
@@ -179,7 +183,10 @@ impl Session {
         self.restore_to(req, now - 1, "step")
     }
 
-    fn reverse_continue(&self, req: &Request) -> Outcome {
+    /// Where `reverseContinue` would go: the decision, whether a breakpoint
+    /// was hit there (otherwise it is the earliest one that can be
+    /// restored), and the decision the agent is at now.
+    fn back_target(&self, req: &Request) -> Result<(u64, bool, u64), String> {
         let (id, agent) = self.agent_arg(req)?;
         let adapter = self.adapter()?;
         let now = adapter.decision_count(&agent).map_err(|e| e.to_string())?;
@@ -191,22 +198,22 @@ impl Session {
             .ok_or("there is nothing to go back to")?;
         // The latest earlier decision with a breakpoint hit: stop at its end,
         // as a forward run would have.
-        let hit = {
-            let mut state = self.shared.state.lock().unwrap();
-            let thread = state.thread(id).ok_or("no such thread")?;
-            let to = now.saturating_sub(1);
-            thread
-                .history
-                .records(earliest, to)
-                .iter()
-                .rev()
-                .find(|r| !r.hits.is_empty())
-                .map(|r| r.decision)
-        };
-        match hit {
-            Some(d) => self.restore_to(req, d, "breakpoint"),
-            None => self.restore_to(req, earliest, "goto"),
-        }
+        let mut state = self.shared.state.lock().unwrap();
+        let thread = state.thread(id).ok_or("no such thread")?;
+        let to = now.saturating_sub(1);
+        let hit = thread
+            .history
+            .records(earliest, to)
+            .iter()
+            .rev()
+            .find(|r| !r.hits.is_empty())
+            .map(|r| r.decision);
+        Ok((hit.unwrap_or(earliest), hit.is_some(), now))
+    }
+
+    fn reverse_continue(&self, req: &Request) -> Outcome {
+        let (d, hit, _) = self.back_target(req)?;
+        self.restore_to(req, d, if hit { "breakpoint" } else { "goto" })
     }
 
     /// Puts the agent back at the end of decision `d` and reports the stop.
@@ -230,6 +237,7 @@ impl Session {
             thread.previous = None;
             thread.last_run = None;
             thread.rl_series.retain(|s| s.decision <= reached);
+            thread.trace.abandon_after(reached);
             if let Some(journal) = &mut thread.journal {
                 journal.rewind(reached);
             }

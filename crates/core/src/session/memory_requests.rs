@@ -134,7 +134,15 @@ impl Session {
             None => json!({ "available": false }),
         };
         let rl = match try_module("rl --get learning")? {
-            Some(text) => json!({ "available": true, "enabled": text.trim().ends_with("on") }),
+            Some(text) => {
+                let enabled = text.trim().ends_with("on");
+                // Sample values at every stop from now on, so the chart has
+                // points before its own tab is opened.
+                if enabled {
+                    self.shared.state.lock().unwrap().rl_watch = true;
+                }
+                json!({ "available": true, "enabled": enabled })
+            }
             None => json!({ "available": false }),
         };
         let chunking = match try_module("chunk ?")?.and(try_module("chunk")?) {

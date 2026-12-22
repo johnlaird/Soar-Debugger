@@ -12,9 +12,11 @@ import {
   filterRules,
   firingsByDecision,
   groupByFile,
+  lineDiff,
   matchSummary,
   namedVariables,
   wmeText,
+  type DiffLine,
   type MatchCondition,
   type RuleDetail,
   type RuleFilter,
@@ -23,6 +25,15 @@ import {
 } from "./rules";
 import { highlight } from "./soarText";
 import type { Wme } from "./state";
+import type { BreakpointStore } from "./BreakpointsPanel";
+import type { Breakpoint } from "./history";
+import { RuleName, act } from "./links";
+
+/** An edit of a rule that has not been entered yet. */
+export interface RuleDraft {
+  rule: string;
+  text: string;
+}
 
 const VISUAL_SOAR_KEY = "soar-debugger.visualSoar";
 
@@ -38,13 +49,39 @@ interface Props {
   onSelectId: (id: string) => void;
   onLocate: (traceIndex: number) => void;
   onNotice: (text: string) => void;
+  /** The session's breakpoints, for "Stop on fire". */
+  breakpoints: BreakpointStore;
+  /** The edit in progress. The window keeps it, so it outlasts a visit to another layout. */
+  draft: RuleDraft | null;
+  onDraft: (draft: RuleDraft | null) => void;
 }
 
-export function RulesView({ client, threadId, version, decision, open, onSelectId, onLocate, onNotice }: Props) {
+export function RulesView({
+  client,
+  threadId,
+  version,
+  decision,
+  open,
+  onSelectId,
+  onLocate,
+  onNotice,
+  breakpoints,
+  draft,
+  onDraft,
+}: Props) {
+  const stopRules = new Set(
+    breakpoints.list.filter((b) => b.kind === "rule" && b.enabled).map((b) => (b.kind === "rule" ? b.name : "")),
+  );
   const [rules, setRules] = useState<RuleInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<RuleFilter>({ text: "", roles: [], neverFired: false });
-  const [selected, setSelected] = useState<string | null>(open?.name ?? null);
+  const [selected, setSelectedRaw] = useState<string | null>(open?.name ?? draft?.rule ?? null);
+  // A rule asked for while another has an edit that was not entered.
+  const [wanted, setWanted] = useState<string | null>(null);
+  const setSelected = (name: string) => {
+    if (draft && draft.rule !== name) setWanted(name);
+    else setSelectedRaw(name);
+  };
   const [detail, setDetail] = useState<RuleDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -52,7 +89,8 @@ export function RulesView({ client, threadId, version, decision, open, onSelectI
   const [seenOpen, setSeenOpen] = useState(open?.n);
   if (open && open.n !== seenOpen) {
     setSeenOpen(open.n);
-    setSelected(open.name);
+    if (draft && draft.rule !== open.name) setWanted(open.name);
+    else setSelectedRaw(open.name);
   }
 
   useEffect(() => {
@@ -139,10 +177,18 @@ export function RulesView({ client, threadId, version, decision, open, onSelectI
                   role="option"
                   aria-selected={r.name === selected}
                   className={`rule-item ${r.name === selected ? "selected" : ""}`}
+                  tabIndex={0}
                   onClick={() => setSelected(r.name)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelected(r.name);
+                    }
+                  }}
                   title={r.file ? `${r.file}:${r.line ?? "?"}` : r.kind}
                 >
-                  <span className="rule-name">{r.name}</span>
+                  {stopRules.has(r.name) && <span className="bp-dot" title="Stops the run when it fires" />}
+                  <RuleName name={r.name} />
                   <span className="count">{r.firings}</span>
                 </div>
               ))}
@@ -154,6 +200,26 @@ export function RulesView({ client, threadId, version, decision, open, onSelectI
       </section>
 
       <section className="panel rule-view" aria-label="Rule view">
+        {wanted && draft && (
+          <div className="banner confirm" role="alertdialog" aria-label="Unsaved edit">
+            <span>
+              Your edit of <span className="mono">{draft.rule}</span> has not been entered in the agent.
+            </span>
+            <button type="button" onClick={() => setWanted(null)}>
+              Keep editing
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDraft(null);
+                setSelectedRaw(wanted);
+                setWanted(null);
+              }}
+            >
+              Discard it and open {wanted}
+            </button>
+          </div>
+        )}
         {!selected ? (
           <p className="muted">Choose a rule, or ask why a WME is not in working memory.</p>
         ) : detailError ? (
@@ -166,6 +232,9 @@ export function RulesView({ client, threadId, version, decision, open, onSelectI
             threadId={threadId}
             detail={detail}
             info={info}
+            breakpoints={breakpoints}
+            editing={draft?.rule === detail.name ? draft.text : null}
+            setEditing={(text) => onDraft(text === null ? null : { rule: detail.name, text })}
             onSelectId={onSelectId}
             onChanged={(note) => {
               if (note) onNotice(note);
@@ -204,6 +273,9 @@ function RuleBody({
   threadId,
   detail,
   info,
+  breakpoints,
+  editing,
+  setEditing,
   onSelectId,
   onChanged,
   onError,
@@ -212,11 +284,15 @@ function RuleBody({
   threadId: number;
   detail: RuleDetail;
   info?: RuleInfo;
+  breakpoints: BreakpointStore;
+  editing: string | null;
+  setEditing: (text: string | null) => void;
   onSelectId: (id: string) => void;
   onChanged: (note?: string) => void;
   onError: (text: string) => void;
 }) {
-  const [editing, setEditing] = useState<string | null>(null);
+  // The changed lines, shown before the rule's file is written.
+  const [preview, setPreview] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const m = detail.matches;
@@ -234,6 +310,7 @@ function RuleBody({
       });
       setEditing(null);
       setEditError(null);
+      setPreview(false);
       onChanged(r.written ? `Rule entered and saved to ${r.written}.` : "Rule entered in the agent; its file is unchanged.");
     } catch (e) {
       setEditError(String(e).replace(/^Error: /, ""));
@@ -256,17 +333,29 @@ function RuleBody({
         onError(
           r.opened === "visualSoar"
             ? `Opened Visual Soar${r.project ? ` on ${basename(r.project)}` : ""}. The rule is at ${basename(r.file)}:${r.line}.`
-            : `Opened ${basename(r.file)} (rule at line ${r.line}). Set the Visual Soar program below the rule browser to open Visual Soar instead.`,
+            : `Opened ${basename(r.file)} (rule at line ${r.line}). Set the Visual Soar program in Settings to open Visual Soar instead.`,
         ),
       )
       .catch((e: unknown) => onError(String(e)));
   };
 
+  // "Stop on fire" is a "Rule fires" breakpoint in the Breakpoints panel,
+  // so every breakpoint is in one list and its hits are reported there.
+  const isStop = (b: Breakpoint) => b.kind === "rule" && b.name === detail.name;
+  const stops = breakpoints.list.some((b) => isStop(b) && b.enabled) || detail.breakpoint;
   const toggleBreak = () => {
-    client
-      .request("soar/ruleBreak", { threadId, name: detail.name, enable: !detail.breakpoint })
-      .then(() => onChanged())
-      .catch((e: unknown) => onError(String(e)));
+    if (stops) {
+      void breakpoints.send(breakpoints.list.filter((b) => !isStop(b)));
+      // A `production break` set at the prompt goes too.
+      if (detail.breakpoint) {
+        client
+          .request("soar/ruleBreak", { threadId, name: detail.name, enable: false })
+          .then(() => onChanged())
+          .catch((e: unknown) => onError(String(e)));
+      }
+    } else {
+      void breakpoints.send([...breakpoints.list, { kind: "rule", name: detail.name, enabled: true }]);
+    }
   };
 
   return (
@@ -286,12 +375,12 @@ function RuleBody({
         </button>
         <button
           type="button"
-          aria-pressed={detail.breakpoint}
-          className={detail.breakpoint ? "on" : ""}
+          aria-pressed={stops}
+          className={stops ? "on" : ""}
           onClick={toggleBreak}
-          title="Stop the run when this rule fires (production break)"
+          title="Stop the run when this rule fires. It is listed with the other breakpoints in the Run layout."
         >
-          {detail.breakpoint ? "Stops on fire" : "Stop on fire"}
+          {stops ? "Stops on fire" : "Stop on fire"}
         </button>
       </div>
       {editing !== null ? (
@@ -301,22 +390,52 @@ function RuleBody({
             spellCheck={false}
             value={editing}
             rows={Math.min(30, editing.split("\n").length + 2)}
-            onChange={(e) => setEditing(e.target.value)}
+            onChange={(e) => (setEditing(e.target.value), setPreview(false))}
           />
           {editError && <pre className="error">{editError}</pre>}
+          {preview && detail.file && (
+            <div className="edit-preview" role="region" aria-label="Changes to the file">
+              <p>
+                These lines of <span className="mono">{detail.file}</span> will change:
+              </p>
+              <pre className="diff">
+                {changed(detail.source ?? detail.text, editing).map((l, i) => (
+                  <span key={i} className={l.kind}>
+                    {l.kind === "add" ? "+ " : l.kind === "del" ? "− " : "  "}
+                    {l.text}
+                    {"\n"}
+                  </span>
+                ))}
+              </pre>
+              <button type="button" className="primary" disabled={busy} onClick={() => void save(true)}>
+                Save to {basename(detail.file)}
+              </button>
+              <button type="button" disabled={busy} onClick={() => setPreview(false)}>
+                Not yet
+              </button>
+            </div>
+          )}
           <div className="edit-actions">
             <button type="button" disabled={busy} onClick={() => void save(false)}>
               Enter in agent
             </button>
             <button
               type="button"
-              disabled={busy || !detail.file}
-              onClick={() => void save(true)}
-              title={detail.file ? `Also replace the rule in ${detail.file}` : "The rule has no source file"}
+              disabled={busy || !detail.file || preview}
+              onClick={() => setPreview(true)}
+              title={
+                detail.file
+                  ? `Also replace the rule in ${detail.file}. The changed lines are shown first.`
+                  : "The rule has no source file"
+              }
             >
-              Enter and save to file
+              Enter and save to file…
             </button>
-            <button type="button" disabled={busy} onClick={() => (setEditing(null), setEditError(null))}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => (setEditing(null), setEditError(null), setPreview(false))}
+            >
               Cancel
             </button>
           </div>
@@ -378,6 +497,14 @@ function ConditionRow({
   );
 }
 
+/** The lines an edit changes, with one line of context on each side. */
+function changed(before: string, after: string): DiffLine[] {
+  const all = lineDiff(before, after);
+  const differs = (i: number) => all[i] !== undefined && all[i]?.kind !== "same";
+  const out = all.filter((_, i) => differs(i) || differs(i - 1) || differs(i + 1));
+  return out.length > 0 ? out : [{ kind: "same", text: "(no lines differ)" }];
+}
+
 export function WmeLink({ w, onSelectId }: { w: Wme; onSelectId: (id: string) => void }) {
   return (
     <span className="wme" title={`timetag ${w.timetag}`}>
@@ -389,7 +516,7 @@ export function WmeLink({ w, onSelectId }: { w: Wme; onSelectId: (id: string) =>
 export function IdLink({ id, onSelectId }: { id: string; onSelectId: (id: string) => void }) {
   if (!/^[A-Z]\d+$/.test(id)) return <>{id}</>;
   return (
-    <a className="id" onClick={() => onSelectId(id)} title="Show in working memory">
+    <a className="id" {...act(() => onSelectId(id))} title="Show in working memory">
       {id}
     </a>
   );
@@ -450,7 +577,7 @@ function History({
     return (
       <p className="muted">
         {detail.firings > 0
-          ? "Its firings were not traced. Set the watch level to 3 (firings) to record them."
+          ? "Its firings were not recorded: the timeline's record switch was off, or Fast Execution was on."
           : "The rule has not fired."}
       </p>
     );
@@ -459,7 +586,15 @@ function History({
   const w = 600;
   const h = 90;
   const x = (d: number) => 10 + (d / last) * (w - 20);
+  const charted = bars.reduce((n, b) => n + b.count, 0);
   return (
+    <>
+      {charted < detail.firings && (
+        <p className="muted chart-note">
+          The chart shows {charted} of the {detail.firings} firings: the others happened while nothing was recorded
+          (the record switch off, or Fast Execution), or are older than the chart keeps.
+        </p>
+      )}
     <svg className="history-chart" viewBox={`0 0 ${w} ${h + 18}`} role="img" aria-label="Firings per decision">
       <line x1={10} x2={w - 10} y1={h} y2={h} className="axis" />
       {bars.map((b) => {
@@ -487,6 +622,7 @@ function History({
         {last}
       </text>
     </svg>
+    </>
   );
 }
 
@@ -505,7 +641,6 @@ function WhyNotQuery({
   const [asked, setAsked] = useState<string | null>(null);
   const [answer, setAnswer] = useState<WhyNot | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [visualSoar, setVisualSoar] = useState(() => localStorage.getItem(VISUAL_SOAR_KEY) ?? "");
 
   useEffect(() => {
     if (!asked) return;
@@ -537,7 +672,7 @@ function WhyNotQuery({
             <ul className="why-not">
               {answer.candidates.map((c) => (
                 <li key={c.rule} title={`${c.action}${c.failing ? `\nStops at ${c.failing}` : ""}`}>
-                  <a className="rule mono" onClick={() => onRule(c.rule)}>
+                  <a className="rule mono" {...act(() => onRule(c.rule))}>
                     {c.rule}
                   </a>{" "}
                   <span className={`badge ${c.complete > 0 ? "ok" : c.matched === 0 ? "bad" : "partial"}`}>
@@ -571,22 +706,6 @@ function WhyNotQuery({
         />
       </form>
       {body}
-      <details className="settings">
-        <summary>Visual Soar program</summary>
-        <input
-          aria-label="Visual Soar program"
-          placeholder="/path/to/VisualSoar.sh"
-          value={visualSoar}
-          onChange={(e) => {
-            setVisualSoar(e.target.value);
-            localStorage.setItem(VISUAL_SOAR_KEY, e.target.value);
-          }}
-        />
-        <p className="muted">
-          Empty: rules open in the system editor. A launcher, .jar or a command with {"{project}"}, {"{file}"} and{" "}
-          {"{line}"} opens Visual Soar.
-        </p>
-      </details>
     </div>
   );
 }

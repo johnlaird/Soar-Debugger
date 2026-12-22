@@ -25,8 +25,17 @@ import { RulesView } from "./RulesView";
 import { GoalStack, Inspector } from "./StateViews";
 import { WmIndex, type Selection, type WmView } from "./state";
 import { Timeline } from "./Timeline";
-import { BreakpointsPanel } from "./BreakpointsPanel";
+import { BreakpointsPanel, useBreakpoints } from "./BreakpointsPanel";
 import type { DecisionRecord, Hit } from "./history";
+
+type Layout = "debug" | "rules" | "memories" | "datamap" | "settings";
+const LAYOUTS: { key: Layout; label: string }[] = [
+  { key: "debug", label: "Run" },
+  { key: "rules", label: "Rules" },
+  { key: "memories", label: "Memories & statistics" },
+  { key: "datamap", label: "Datamap" },
+  { key: "settings", label: "Settings" },
+];
 
 interface Connected {
   kernel: string;
@@ -34,6 +43,20 @@ interface Connected {
   stepBack?: boolean;
   /** Agents can be saved to checkpoint files (the debugger started the kernel). */
   checkpoints?: boolean;
+}
+
+/** Listens for keys for as long as the main window shows. */
+function Shortcuts({ onKey }: { onKey: (e: KeyboardEvent) => void }) {
+  const latest = useRef(onKey);
+  useEffect(() => {
+    latest.current = onKey;
+  });
+  useEffect(() => {
+    const listen = (e: KeyboardEvent) => latest.current(e);
+    document.addEventListener("keydown", listen);
+    return () => document.removeEventListener("keydown", listen);
+  }, []);
+  return null;
 }
 
 // The main window's five regions, from docs/design (Figure 1): the toolbar,
@@ -63,6 +86,16 @@ export function App({ transport }: { transport: Transport }) {
   const [phases, setPhases] = useState<Record<string, string>>({});
   const [versions, setVersions] = useState<Record<number, number>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  // The kernel went away by itself (it crashed, or its program closed): the
+  // window stays, so the trace and the last state can still be read.
+  const [lost, setLost] = useState<string | null>(null);
+  const lastOutput = useRef("");
+  const leaving = useRef(false);
+  const [lastConnect, setLastConnect] = useState<ConnectRequest | null>(null);
+  // A step that cannot be undone, waiting for a yes.
+  const [confirm, setConfirm] = useState<{ text: string; label: string; run: () => void } | null>(null);
+  // Changes when a command is entered, so the trace shows its output.
+  const [toEnd, setToEnd] = useState(0);
   const queue = useRef<{ threadId: number; command: string }[]>([]);
   const [queued, setQueued] = useState(0);
   const [runCount, setRunCount] = useState("10");
@@ -73,7 +106,14 @@ export function App({ transport }: { transport: Transport }) {
   const [selection, setSelection] = useState<Selection>({});
   const [locate, setLocate] = useState<{ index: number; n: number } | undefined>(undefined);
   // Stage 3: the rules layout, and a rule to open in it.
-  const [layout, setLayout] = useState<"debug" | "rules" | "memories" | "datamap" | "settings">("debug");
+  const [layout, setLayoutRaw] = useState<Layout>("debug");
+  // Choosing a layout by hand forgets where a rule click came from.
+  // The layout a rule was opened from, for Back.
+  const [backLayout, setBackLayout] = useState<Layout | null>(null);
+  const setLayout = useCallback((l: Layout) => {
+    setLayoutRaw(l);
+    setBackLayout(null);
+  }, []);
   // The Settings layout's choices, kept in the configuration file.
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -97,7 +137,10 @@ export function App({ transport }: { transport: Transport }) {
   const showRule = useCallback((name: string) => {
     setOpenRule((o) => ({ name, n: (o?.n ?? 0) + 1 }));
     setMatchRule((o) => ({ name, n: o?.n ?? 0 }));
-    setLayout("rules");
+    setLayoutRaw((from) => {
+      if (from !== "rules") setBackLayout(from);
+      return "rules";
+    });
   }, []);
   const showMatches = useCallback((name: string) => setMatchRule((o) => ({ name, n: (o?.n ?? 0) + 1 })), []);
   // Stage 4: looking back at an earlier decision, and breakpoint hits.
@@ -106,6 +149,26 @@ export function App({ transport }: { transport: Transport }) {
   // Fast Execution (no trace, timeline or breakpoints while on).
   const [fast, setFast] = useState(false);
   const [lastHit, setLastHit] = useState<Hit | null>(null);
+  // The hit the notice is about, so the notice can show it.
+  const [noticeHit, setNoticeHit] = useState<Hit | null>(null);
+  // Recent notices, newest last, for the Messages list.
+  const [messages, setMessages] = useState<{ at: string; text: string }[]>([]);
+  const [showMessages, setShowMessages] = useState(false);
+  // While running: the decision the trace has reached.
+  const [liveDecision, setLiveDecision] = useState<number | null>(null);
+  // The agent's watch level, as the trace reports it (null: not a plain level).
+  const [watchNow, setWatchNow] = useState<number | null | undefined>(undefined);
+  // An unsaved rule edit, kept while the Rules layout is out of sight.
+  const [ruleDraft, setRuleDraft] = useState<{ rule: string; text: string } | null>(null);
+  // Datamap issues found so far, for the layout's tab.
+  const [datamapIssues, setDatamapIssues] = useState(0);
+  const [timelineFolded, setTimelineFolded] = useState(() => {
+    try {
+      return localStorage.getItem("soar-debugger.timelineFolded") === "1";
+    } catch {
+      return false;
+    }
+  });
   const bumpState = useCallback((refresh: boolean) => setStateTick((t) => ({ n: t.n + 1, refresh })), []);
 
   const bump = useCallback((threadId?: number) => {
@@ -192,9 +255,13 @@ export function App({ transport }: { transport: Transport }) {
           break;
         case "continued":
           setRunning(true);
+          // A notice about the last stop is out of date once a run starts.
+          setNotice(null);
+          setNoticeHit(null);
           break;
         case "stopped": {
           setRunning(false);
+          setLiveDecision(null);
           flushQueue();
           const soar = body.soar as
             | { decisions?: Record<string, number>; phases?: Record<string, string>; hits?: Hit[] }
@@ -205,6 +272,7 @@ export function App({ transport }: { transport: Transport }) {
           const hit = soar?.hits?.[0];
           if (hit) {
             setLastHit(hit);
+            setNoticeHit(hit);
             setNotice(`Breakpoint: ${hit.description} (decision ${hit.decision})`);
           }
           bump();
@@ -215,13 +283,18 @@ export function App({ transport }: { transport: Transport }) {
           void refreshThreads();
           break;
         case "terminated":
-          setConnected(null);
           setRunning(false);
-          setThreads([]);
-          setCurrent(null);
+          if (leaving.current) {
+            setConnected(null);
+            setThreads([]);
+            setCurrent(null);
+          } else {
+            setLost(lastOutput.current.replace(/^Kernel disconnected: /, "") || "the kernel closed the connection");
+          }
           break;
         case "output":
-          setNotice(String(body.output ?? "").trim());
+          lastOutput.current = String(body.output ?? "").trim();
+          setNotice(lastOutput.current);
           break;
         case "capabilities": {
           const caps = body.capabilities as { supportsStepBack?: boolean } | undefined;
@@ -261,7 +334,7 @@ export function App({ transport }: { transport: Transport }) {
   // Read working memory when the agent stops or a command may have changed it.
   const attached = connected !== null;
   useEffect(() => {
-    if (!attached || current === null || running) return;
+    if (!attached || current === null || running || lost !== null) return;
     let cancelled = false;
     const args =
       viewing !== null
@@ -269,7 +342,14 @@ export function App({ transport }: { transport: Transport }) {
         : { threadId: current, refresh: stateTick.refresh, marks: marksPerDecision ? "decision" : "stop" };
     client
       .request<WmView>("soar/state", args)
-      .then((v) => !cancelled && setWm(new WmIndex(v)))
+      .then((v) => {
+        if (cancelled) return;
+        setWm(new WmIndex(v));
+        // A command such as init-soar changes the decision without a stop.
+        if (viewing === null && typeof v.decision === "number") {
+          setDecisions((d) => (d[String(current)] === v.decision ? d : { ...d, [String(current)]: v.decision }));
+        }
+      })
       .catch((e: unknown) => {
         if (cancelled) return;
         setWm(null);
@@ -278,7 +358,7 @@ export function App({ transport }: { transport: Transport }) {
     return () => {
       cancelled = true;
     };
-  }, [client, attached, current, running, stateTick, viewing, marksPerDecision]);
+  }, [client, attached, current, running, lost, stateTick, viewing, marksPerDecision]);
 
   // A new agent tab starts with nothing selected.
   const [selectionAgent, setSelectionAgent] = useState(current);
@@ -290,7 +370,27 @@ export function App({ transport }: { transport: Transport }) {
   }
 
   /** Connects; `agent` names the agent to show first, if it exists. */
-  const connect = async ({ command, args }: ConnectRequest, agent?: string | null) => {
+  const connect = async (request: ConnectRequest, agent?: string | null) => {
+    const { command, args } = request;
+    setLastConnect(request);
+    leaving.current = false;
+    lastOutput.current = "";
+    setLost(null);
+    setConfirm(null);
+    setNotice(null);
+    setNoticeHit(null);
+    setLastHit(null);
+    setLocate(undefined);
+    setOpenRule(undefined);
+    setMatchRule(undefined);
+    setRuleDraft(null);
+    setViewing(null);
+    setSelection({});
+    setLayout("debug");
+    setFast(false);
+    setDatamapIssues(0);
+    setWatchNow(undefined);
+    setMessages([]);
     setConnecting(true);
     setConnectError(null);
     stepBackRef.current = false;
@@ -339,7 +439,10 @@ export function App({ transport }: { transport: Transport }) {
   }, [coreVersion, connected]);
 
   const disconnect = async () => {
+    leaving.current = true;
     await client.request("disconnect", { terminateDebuggee: true }).catch(() => {});
+    setLost(null);
+    setConfirm(null);
     setConnected(null);
     setThreads([]);
     setCurrent(null);
@@ -349,6 +452,7 @@ export function App({ transport }: { transport: Transport }) {
   const runCommand = useCallback(
     (command: string) => {
       if (current === null) return;
+      setToEnd((n) => n + 1);
       if (running && !isStopCommand(command)) {
         queue.current.push({ threadId: current, command });
         setQueued(queue.current.length);
@@ -411,6 +515,66 @@ export function App({ transport }: { transport: Transport }) {
     }
   };
 
+  // Every notice also goes in the Messages list, since the next one replaces it.
+  useEffect(() => {
+    if (!notice) return;
+    const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a log of what the notice state held
+    setMessages((m) => [...m.slice(-49), { at, text: notice }]);
+  }, [notice]);
+
+  // How many datamap issues there are, for the Datamap tab's label.
+  useEffect(() => {
+    if (!attached || current === null || running || lost !== null) return;
+    let cancelled = false;
+    client
+      .request<{ loaded: boolean; issues?: unknown[] }>("soar/datamap", { threadId: current, coverage: false })
+      .then((r) => !cancelled && setDatamapIssues(r.loaded ? (r.issues?.length ?? 0) : 0))
+      .catch(() => !cancelled && setDatamapIssues(0));
+    return () => {
+      cancelled = true;
+    };
+  }, [client, attached, current, running, lost, stateTick]);
+
+  // One list of breakpoints, shown in the Breakpoints panel and set from
+  // the Rules layout's "Stop on fire".
+  const breakpoints = useBreakpoints(client, connected !== null && current !== null && lost === null, stateTick.n);
+
+  // Typing goes to the prompt. A toolbar button that was clicked does not
+  // keep the keyboard, or the next space or Enter would press it again.
+  useEffect(() => {
+    const prompt = () => {
+      const p = document.getElementById("command");
+      return p instanceof HTMLTextAreaElement && p.offsetParent !== null && !p.disabled ? p : null;
+    };
+    const editable = (el: Element | null) =>
+      el instanceof HTMLElement && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.key === " ") return;
+      if (editable(document.activeElement)) return;
+      prompt()?.focus();
+    };
+    const onClick = (e: MouseEvent) => {
+      // A click made with the keyboard leaves the keyboard where it is.
+      if (e.detail === 0 || !(e.target instanceof Element)) return;
+      const button = e.target.closest("button");
+      if (!button?.closest(".command-bar, .toolbar, .timeline-panel .panel-head")) return;
+      window.setTimeout(() => {
+        const at = document.activeElement;
+        if (at !== button && at !== document.body) return;
+        const p = prompt();
+        if (p) p.focus();
+        else button.blur();
+      }, 0);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("click", onClick);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("click", onClick);
+    };
+  }, []);
+
   if (!connected) {
     return (
       <div className="window disconnected">
@@ -437,16 +601,104 @@ export function App({ transport }: { transport: Transport }) {
     setViewing(null);
     void run("soar/rerunTo", { decision: d });
   };
-  const canStepBack = connected.stepBack === true;
+  const canStepBack = connected.stepBack === true && lost === null;
+  /** Nothing can be asked of the kernel: it is running, or gone. */
+  const busy = running || lost !== null;
+  // Back to the latest earlier breakpoint hit. With none, it would go to
+  // the earliest decision kept and drop the rest of the run, so it asks.
+  const goBack = async () => {
+    try {
+      const t = await client.request<{ decision: number; breakpoint: boolean; now: number }>("soar/backTarget", {
+        threadId: current,
+      });
+      if (t.breakpoint) {
+        void run("reverseContinue");
+        return;
+      }
+      setConfirm({
+        text: `There is no earlier breakpoint hit. Go back to decision ${t.decision.toLocaleString()}? Decisions ${(t.decision + 1).toLocaleString()} to ${t.now.toLocaleString()} leave the timeline and cannot be brought back.`,
+        label: `Go back to decision ${t.decision.toLocaleString()}`,
+        run: () => void run("reverseContinue"),
+      });
+    } catch (e) {
+      setNotice(String(e));
+    }
+  };
   const restoreTo = (d: number) => {
     setViewing(null);
     void run("soar/restoreTo", { decision: d });
   };
 
+  const goBackLayout = () => {
+    if (backLayout) setLayout(backLayout);
+  };
+  const askDisconnect = () => {
+    // A kernel the debugger started stops with it, and the session's trace
+    // and timeline go too.
+    if (lost === null && connected.checkpoints && (decision ?? 0) > 0) {
+      setConfirm({
+        text: `Disconnect? The ${connected.kernel} the debugger started stops, and this session's trace and timeline are discarded.`,
+        label: "Disconnect",
+        run: () => void disconnect(),
+      });
+    } else {
+      void disconnect();
+    }
+  };
+  const foldTimeline = (folded: boolean) => {
+    setTimelineFolded(folded);
+    try {
+      localStorage.setItem("soar-debugger.timelineFolded", folded ? "1" : "0");
+    } catch {
+      // Then it lasts for this session only.
+    }
+  };
+  // Keys for the run controls, the trace search and the layouts.
+  const onShortcut = (e: KeyboardEvent) => {
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (e.key === "F5" && plain) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        if (running) void run("pause");
+      } else if (!busy) void run("continue");
+    } else if (e.key === "F10" && plain && !e.shiftKey) {
+      e.preventDefault();
+      if (!busy) void run("next");
+    } else if (e.key === "F11" && plain && !e.shiftKey) {
+      e.preventDefault();
+      if (!busy) void run("stepIn");
+    } else if (e.key.toLowerCase() === "f" && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault();
+      setLayout("debug");
+      window.setTimeout(() => document.querySelector<HTMLInputElement>('input[aria-label="Search trace"]')?.focus(), 0);
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-5]$/.test(e.key)) {
+      e.preventDefault();
+      setLayout(LAYOUTS[Number(e.key) - 1]!.key);
+    } else if (e.altKey && e.key === "ArrowLeft" && backLayout) {
+      e.preventDefault();
+      goBackLayout();
+    } else if (e.key === "Escape" && confirm) {
+      setConfirm(null);
+    }
+  };
+
   const noticeBox = notice && (
     <div className="notice" role="note">
       <span>{notice}</span>
-      <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}>
+      {noticeHit && noticeHit.decision !== decision && (
+        <button
+          type="button"
+          className="show-hit"
+          title="The run stopped a little after the hit; this shows every view as it was at the hit's decision"
+          onClick={() => {
+            setLayout("debug");
+            lookBack(noticeHit.decision);
+          }}
+        >
+          Show decision {noticeHit.decision.toLocaleString()}
+        </button>
+      )}
+      <button type="button" aria-label="Dismiss" onClick={() => (setNotice(null), setNoticeHit(null))}>
         ×
       </button>
     </div>
@@ -454,7 +706,7 @@ export function App({ transport }: { transport: Transport }) {
 
   return (
     <div
-      className={`window layout-${layout}`}
+      className={`window layout-${layout}${running ? " is-running" : ""}${timelineFolded ? " timeline-folded" : ""}`}
       style={
         {
           "--left-w": `${paneSizes.left}px`,
@@ -463,24 +715,32 @@ export function App({ transport }: { transport: Transport }) {
         } as React.CSSProperties
       }
     >
+      <Shortcuts onKey={onShortcut} />
       <header className="toolbar">
         <div className="layout-switch" role="tablist" aria-label="Layout">
-          <button type="button" role="tab" aria-selected={layout === "debug"} onClick={() => setLayout("debug")}>
-            Run
-          </button>
-          <button type="button" role="tab" aria-selected={layout === "rules"} onClick={() => setLayout("rules")}>
-            Rules
-          </button>
-          <button type="button" role="tab" aria-selected={layout === "memories"} onClick={() => setLayout("memories")}>
-            Memories
-          </button>
-          <button type="button" role="tab" aria-selected={layout === "datamap"} onClick={() => setLayout("datamap")}>
-            Datamap
-          </button>
-          <button type="button" role="tab" aria-selected={layout === "settings"} onClick={() => setLayout("settings")}>
-            Settings
-          </button>
+          {LAYOUTS.map((l, i) => (
+            <button
+              key={l.key}
+              type="button"
+              role="tab"
+              aria-selected={layout === l.key}
+              title={`Alt+${i + 1}`}
+              onClick={() => setLayout(l.key)}
+            >
+              {l.label}
+              {l.key === "datamap" && datamapIssues > 0 && (
+                <span className="tab-count" title={`${datamapIssues} datamap issue${datamapIssues === 1 ? "" : "s"}`}>
+                  {datamapIssues}
+                </span>
+              )}
+            </button>
+          ))}
         </div>
+        {backLayout && layout === "rules" && (
+          <button type="button" className="back-layout" title="Back to where the rule was opened (Alt+Left)" onClick={goBackLayout}>
+            ‹ Back to {LAYOUTS.find((l) => l.key === backLayout)?.label}
+          </button>
+        )}
         <nav className="agent-tabs" aria-label="Agents">
           {threads.map((t) => (
             <button
@@ -519,21 +779,83 @@ export function App({ transport }: { transport: Transport }) {
         {connected.checkpoints && (
           <button
             type="button"
-            disabled={running}
+            disabled={busy}
             title="Save this agent as it is now to a file, to resume from it in a later run (start page: Resume from a checkpoint)"
             onClick={() => void saveCheckpoint()}
           >
             Checkpoint…
           </button>
         )}
-        <span className="decision">Decision {decision ?? "–"}</span>
+        <span className="decision">
+          Decision {((running ? (liveDecision ?? decision) : decision) ?? 0).toLocaleString()}
+        </span>
         <span className="status" role="status" title={notice ?? undefined}>
           <span className={`light ${running ? "running" : "idle"}`} aria-hidden="true" />
-          {running ? "Running" : "Stopped"} · {connected.kernel} · core {coreVersion}
+          {lost !== null ? "Kernel disconnected" : running ? "Running" : "Stopped"} · {connected.kernel} · core{" "}
+          {coreVersion}
         </span>
-        <button type="button" onClick={() => void disconnect()}>
-          Disconnect
+        <span className="messages">
+          <button
+            type="button"
+            aria-expanded={showMessages}
+            disabled={messages.length === 0}
+            title="The notices of this session, newest first"
+            onClick={() => setShowMessages((o) => !o)}
+          >
+            Messages{messages.length > 0 ? ` (${messages.length})` : ""}
+          </button>
+          {showMessages && (
+            <div className="popup messages-list" role="log">
+              {[...messages].reverse().map((m, i) => (
+                <div key={i}>
+                  <span className="muted">{m.at}</span> {m.text}
+                </div>
+              ))}
+            </div>
+          )}
+        </span>
+        <button type="button" onClick={askDisconnect}>
+          {lost !== null ? "Back to start" : "Disconnect"}
         </button>
+        {lost !== null && (
+          <div className="banner lost" role="alert">
+            <span>
+              <strong>The kernel disconnected:</strong> {lost}. The trace, the timeline and the last working memory
+              are kept here to read; nothing more can be run.
+            </span>
+            {lastConnect?.command === "launch" && (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void disconnect().then(() => connect(lastConnect))}
+              >
+                Start it again
+              </button>
+            )}
+            <button type="button" onClick={() => void disconnect()}>
+              Back to start
+            </button>
+          </div>
+        )}
+        {confirm && (
+          <div className="banner confirm" role="alertdialog" aria-label="Confirm">
+            <span>{confirm.text}</span>
+            <button
+              type="button"
+              className="primary"
+              autoFocus
+              onClick={() => {
+                setConfirm(null);
+                confirm.run();
+              }}
+            >
+              {confirm.label}
+            </button>
+            <button type="button" onClick={() => setConfirm(null)}>
+              Cancel
+            </button>
+          </div>
+        )}
       </header>
 
       {/* The commands: between the middle panes and the decision timeline. */}
@@ -541,36 +863,39 @@ export function App({ transport }: { transport: Transport }) {
         <div className="run-controls" role="group" aria-label="Run controls">
           <button
             type="button"
-            disabled={running}
+            disabled={busy}
+            className="init-soar"
             onClick={() => runCommand("init-soar")}
-            title="init-soar: reinitialize the agent"
+            title="init-soar: start the agent over at decision 0 (working memory is cleared, rules are kept)"
           >
             init-soar
           </button>
-          <button type="button" disabled={running} onClick={() => void run("stepIn")} title="Run one phase">
+          <button type="button" disabled={busy} onClick={() => void run("stepIn")} title="Run one phase (F11)">
             Phase
           </button>
-          <button type="button" disabled={running} onClick={() => void run("next")} title="Run one decision">
+          <button type="button" disabled={busy} onClick={() => void run("next")} title="Run one decision (F10)">
             Decision
           </button>
           <button
             type="button"
-            disabled={running}
+            disabled={busy}
             onClick={() => void run("continue")}
-            title="Run until a breakpoint, a halt or Stop"
+            title="Run until a breakpoint, a halt or Stop (F5)"
           >
             Run
           </button>
-          <button type="button" disabled={!running} onClick={() => void run("pause")}>
+          <button type="button" disabled={!running} onClick={() => void run("pause")} title="Stop the run (Shift+F5)">
             Stop
           </button>
           <span className="run-n">
             <button
               type="button"
-              disabled={running}
+              disabled={busy}
               onClick={() => void run("soar/run", { unit: "decision", count: nRuns })}
+              aria-label={`Run ${nRuns} decision${nRuns === 1 ? "" : "s"}`}
+              title="Run this many decisions, then stop"
             >
-              Run {nRuns}
+              Run for
             </button>
             <input
               aria-label="Decisions to run"
@@ -578,11 +903,13 @@ export function App({ transport }: { transport: Transport }) {
               inputMode="numeric"
               onChange={(e) => setRunCount(e.target.value)}
             />
+            <span className="run-unit">decisions</span>
           </span>
           <button
             type="button"
             className="fast-toggle"
             aria-pressed={fast}
+            disabled={lost !== null}
             onClick={() => void toggleFast()}
             title={
               fast
@@ -602,7 +929,9 @@ export function App({ transport }: { transport: Transport }) {
               e.target.value = "";
             }}
           >
-            <option value="">Watch…</option>
+            <option value="">
+              {watchNow === undefined ? "Watch…" : watchNow === null ? "Watch: custom" : `Watch ${watchNow}`}
+            </option>
             <option value="0">0 none</option>
             <option value="1">1 decisions</option>
             <option value="2">2 phases</option>
@@ -631,6 +960,14 @@ export function App({ transport }: { transport: Transport }) {
           selection={selection}
           onSelect={setSelection}
           onLocate={(index) => setLocate((l) => ({ index, n: (l?.n ?? 0) + 1 }))}
+          onStopOnOperator={(name) => {
+            if (breakpoints.list.some((b) => b.kind === "operator" && b.name === name)) {
+              setNotice(`There is already a breakpoint on operator ${name}.`);
+              return;
+            }
+            void breakpoints.send([...breakpoints.list, { kind: "operator", name, enabled: true }]);
+            setNotice(`Added a breakpoint: stop when operator ${name} is selected.`);
+          }}
         />
       </aside>
 
@@ -653,7 +990,7 @@ export function App({ transport }: { transport: Transport }) {
             {canStepBack ? (
               <button
                 type="button"
-                disabled={running}
+                disabled={busy}
                 title="Restore the agent to the end of this decision; running on continues from here"
                 onClick={() => restoreTo(viewing)}
               >
@@ -662,7 +999,7 @@ export function App({ transport }: { transport: Transport }) {
             ) : (
               <button
                 type="button"
-                disabled={running}
+                disabled={busy}
                 title="init-soar, then run to this decision: exact only if the environment is deterministic"
                 onClick={() => rerunTo(viewing)}
               >
@@ -686,8 +1023,19 @@ export function App({ transport }: { transport: Transport }) {
               locate={locate}
               extras={traceExtras}
               foldFlags={settings.fold}
+              toEnd={toEnd}
+              viewing={viewing}
+              onDecision={running ? setLiveDecision : undefined}
+              onWatch={setWatchNow}
             />
-            <Prompt agent={agent.name} running={running} queued={queued} onSubmit={runCommand} complete={complete} />
+            <Prompt
+              agent={agent.name}
+              running={running}
+              lost={lost !== null}
+              queued={queued}
+              onSubmit={runCommand}
+              complete={complete}
+            />
           </>
         ) : (
           <p className="muted panel">The kernel has no agents. Create one with +.</p>
@@ -727,15 +1075,15 @@ export function App({ transport }: { transport: Transport }) {
                   <>
                     <button
                       type="button"
-                      disabled={running || !decision}
-                      onClick={() => void run("reverseContinue")}
-                      title="Back to the latest earlier breakpoint hit, or as far back as the snapshots go"
+                      disabled={busy || !decision}
+                      onClick={() => void goBack()}
+                      title="Back to the latest earlier breakpoint hit. With no earlier hit it offers to go back as far as the snapshots go, and asks first."
                     >
                       ◀◀ Back
                     </button>
                     <button
                       type="button"
-                      disabled={running || !decision}
+                      disabled={busy || !decision}
                       onClick={() => void run("stepBack")}
                       title="Put the agent back one decision; running on continues from there"
                     >
@@ -753,12 +1101,14 @@ export function App({ transport }: { transport: Transport }) {
               onView={lookBack}
               marksPerDecision={marksPerDecision}
               onMarksPerDecision={setMarksPerDecision}
+              folded={timelineFolded}
+              onFold={foldTimeline}
               phase={running ? undefined : phases[String(current)]}
               fast={fast}
             />
             <BreakpointsPanel
-              client={client}
-              version={stateTick.n}
+              store={breakpoints}
+              delayedStop={connected !== null && /^Soar \d/.test(connected.kernel)}
               lastHit={lastHit}
               onShowDecision={(d) => lookBack(d === decision ? null : d)}
             />
@@ -776,6 +1126,8 @@ export function App({ transport }: { transport: Transport }) {
               version={stateTick.n}
               decision={decision ?? 0}
               open={openRule}
+              draft={ruleDraft}
+              onDraft={setRuleDraft}
               onSelectId={(id) => {
                 setSelection({ id });
                 setLayout("debug");
@@ -785,6 +1137,7 @@ export function App({ transport }: { transport: Transport }) {
                 setLayout("debug");
               }}
               onNotice={setNotice}
+              breakpoints={breakpoints}
             />
           ) : (
             <p className="muted panel">The kernel has no agents.</p>

@@ -159,6 +159,8 @@ export interface TraceRow {
   operator?: { id: string; name: string };
   state?: string;
   parent?: number;
+  /** The agent was stepped back to before this line: what it shows was undone. */
+  abandoned?: boolean;
   /** Lines hidden under this one because it is folded. */
   hidden?: number;
   /** Whether the line owns other lines and so can be folded. */

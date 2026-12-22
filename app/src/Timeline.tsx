@@ -80,6 +80,8 @@ export function Timeline({
   phase,
   fast = false,
   stepBack,
+  folded = false,
+  onFold,
 }: {
   client: CoreClient;
   threadId: number;
@@ -97,6 +99,9 @@ export function Timeline({
   fast?: boolean;
   /** The step-back buttons, shown after the phases (Soar-Rust only). */
   stepBack?: React.ReactNode;
+  /** Only the header shows, to leave the room to the trace. */
+  folded?: boolean;
+  onFold?: (folded: boolean) => void;
 }) {
   const [span, setSpan] = useState(50);
   const [view, setView] = useState<HistoryView | null>(null);
@@ -162,10 +167,8 @@ export function Timeline({
 
   // Lanes once shown stay, so the timeline keeps its height as it scrolls.
   const [lanesSeen, setLanesSeen] = useState({ depth: 1, memory: false });
-  const deepest = Math.min(
-    MAX_LANES,
-    bars.reduce((d, b) => Math.max(d, b.depth), lanesSeen.depth),
-  );
+  const trueDepth = bars.reduce((d, b) => Math.max(d, b.depth), 1);
+  const deepest = Math.min(MAX_LANES, Math.max(trueDepth, lanesSeen.depth));
   const lanes = Array.from({ length: deepest }, (_, i) => i + 1);
   const outputY = AXIS + deepest * LANE;
   // A memory lane (stage 5) when semantic or episodic memory was used.
@@ -212,6 +215,17 @@ export function Timeline({
   return (
     <section className="panel timeline-panel" aria-label="Decision timeline">
       <div className="panel-head">
+        {onFold && (
+          <button
+            type="button"
+            className="fold-timeline"
+            aria-expanded={!folded}
+            title={folded ? "Show the timeline" : "Hide the timeline's lanes, to give the trace more room"}
+            onClick={() => onFold(!folded)}
+          >
+            {folded ? "▸" : "▾"}
+          </button>
+        )}
         <h2>Decision timeline</h2>
         <PhaseStrip phase={phase} />
         {stepBack && (
@@ -220,6 +234,11 @@ export function Timeline({
           </span>
         )}
         {!(view && view.records.length > 0) && <span className="muted range">nothing recorded yet</span>}
+        {trueDepth > MAX_LANES && (
+          <span className="deeper" title={`Only the top ${MAX_LANES} levels have lanes`}>
+            {trueDepth - MAX_LANES} deeper level{trueDepth - MAX_LANES === 1 ? "" : "s"} not drawn
+          </span>
+        )}
         <span className="head-label">Display</span>
         <select
           aria-label="Decisions shown"
@@ -268,13 +287,14 @@ export function Timeline({
       {error && <p className="error">{error}</p>}
       {view && view.gaps.length > 0 && (
         <p className="muted gaps">
-          The recording disagreed with the kernel at decision{view.gaps.length > 1 ? "s" : ""}{" "}
-          {view.gaps.slice(-5).join(", ")} (a command changed working memory, or recording was off); earlier views may
-          be inexact there.
+          Not everything was recorded up to decision{view.gaps.length > 1 ? "s" : ""} {view.gaps.slice(-5).join(", ")}
+          : Fast Execution or the record switch was off, or a command changed working memory. Looking back before{" "}
+          {view.gaps.length > 1 ? "those points" : "that point"} may be inexact.
         </p>
       )}
       <div
         className="timeline-plot"
+        hidden={folded}
         ref={box}
         onScroll={onScroll}
         tabIndex={0}
@@ -289,11 +309,21 @@ export function Timeline({
               </text>
               {lanes.map((d) => (
                 <text key={d} x={4} y={AXIS + (d - 1) * LANE + 15} className="lane-label">
-                  {d === 1 ? "top" : `depth ${d}`}
+                  {d === 1 ? "top" : d === MAX_LANES && trueDepth > MAX_LANES ? `depth ${d}+` : `depth ${d}`}
+                  {d === MAX_LANES && trueDepth > MAX_LANES && (
+                    <title>{`The stack goes ${trueDepth} deep here; levels below ${MAX_LANES} are not drawn`}</title>
+                  )}
                 </text>
               ))}
               <text x={4} y={outputY + 15} className="lane-label">
-                output
+                {shown.some((r) => (r.errors ?? []).length > 0) ? (
+                  <>
+                    out · <tspan className="error-label">error</tspan>
+                    <title>Output commands (dark marks) and errors the kernel printed (red marks)</title>
+                  </>
+                ) : (
+                  "output"
+                )}
               </text>
               {hasMemory && (
                 <text x={4} y={memoryY + 15} className="lane-label">

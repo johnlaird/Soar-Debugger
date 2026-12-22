@@ -69,6 +69,47 @@ export function isIdentifier(s: string): boolean {
 }
 
 /** Working memory indexed for the views. */
+/** A row of the state stack: a state, or a run of like states folded to one line. */
+export type StackRow =
+  | { kind: "state"; state: GoalState }
+  | { kind: "run"; states: GoalState[]; impasse: string };
+
+/** Runs of this many states or more with the same impasse and no operator fold. */
+export const FOLD_RUN = 5;
+
+/**
+ * The state stack with long runs of the same impasse folded: the first and
+ * last state of a run stay, the ones between become one row. A runaway
+ * stack of a hundred `state no-change` substates then takes three lines.
+ */
+export function foldStack(stack: GoalState[], keep?: string): StackRow[] {
+  const rows: StackRow[] = [];
+  let i = 0;
+  while (i < stack.length) {
+    const s = stack[i]!;
+    let j = i;
+    while (
+      s.impasse &&
+      !s.operator &&
+      j + 1 < stack.length &&
+      stack[j + 1]!.impasse === s.impasse &&
+      !stack[j + 1]!.operator
+    ) {
+      j++;
+    }
+    const between = stack.slice(i + 1, j);
+    if (j - i + 1 >= FOLD_RUN && !between.some((b) => b.id === keep)) {
+      rows.push({ kind: "state", state: s });
+      rows.push({ kind: "run", states: between, impasse: s.impasse! });
+      rows.push({ kind: "state", state: stack[j]! });
+    } else {
+      for (const b of stack.slice(i, j + 1)) rows.push({ kind: "state", state: b });
+    }
+    i = j + 1;
+  }
+  return rows;
+}
+
 export class WmIndex {
   readonly byId = new Map<string, Wme[]>();
   readonly removedById = new Map<string, Wme[]>();

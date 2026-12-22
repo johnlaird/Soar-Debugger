@@ -3,6 +3,7 @@
 // and the rules test (coverage). The core loads the project by itself when
 // a file inside one is sourced.
 
+import { act } from "./links";
 import { useEffect, useState } from "react";
 import { pickPath } from "./files";
 import { RuleLink } from "./MemoriesView";
@@ -190,7 +191,7 @@ function IssueTable({
                 <a
                   className="mono"
                   title="Show this WME's identifier in the Run layout"
-                  onClick={() => onSelectId(i.example.id)}
+                  {...act(() => onSelectId(i.example.id))}
                 >
                   ({i.example.timetag}: {i.example.id} ^{i.example.attr} {i.example.value})
                 </a>
@@ -208,13 +209,13 @@ function IssueTable({
             </td>
             <td className="num">{i.count.toLocaleString()}</td>
             <td>
-              <a title="Look back at the first decision with it" onClick={() => onShowDecision(i.firstDecision)}>
+              <a title="Look back at the first decision with it" {...act(() => onShowDecision(i.firstDecision))}>
                 {i.firstDecision}
               </a>
               {i.lastDecision !== i.firstDecision && (
                 <>
                   –
-                  <a title="Look back at the latest decision with it" onClick={() => onShowDecision(i.lastDecision)}>
+                  <a title="Look back at the latest decision with it" {...act(() => onShowDecision(i.lastDecision))}>
                     {i.lastDecision}
                   </a>
                 </>

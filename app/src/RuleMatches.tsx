@@ -3,6 +3,7 @@
 // when there are several. When the rule has no complete match, a partial
 // match shows how far matching gets and where it stops.
 
+import { act } from "./links";
 import { useEffect, useState } from "react";
 import type { CoreClient } from "./protocol";
 import { alignMatch, matchSummary, shownMatches, wmeText, type RuleDetail, type RuleInfo } from "./rules";
@@ -113,7 +114,7 @@ export function RuleMatches({
       {picker}
       <div className="rule-matches-head">
         <strong>
-          <a className="rule mono" onClick={() => onOpenInRules(detail.name)} title="Open this rule in the Rules layout">
+          <a className="rule mono" {...act(() => onOpenInRules(detail.name))} title="Open this rule in the Rules layout">
             {detail.name}
           </a>
         </strong>

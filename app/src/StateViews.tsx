@@ -5,7 +5,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CoreClient } from "./protocol";
 import { RuleMatches } from "./RuleMatches";
+import { WrappingRuleName, act } from "./links";
 import {
+  FOLD_RUN,
+  foldStack,
+  type StackRow,
   isIdentifier,
   matchPattern,
   parsePattern,
@@ -21,7 +25,7 @@ type Select = (s: Selection) => void;
 
 function IdLink({ id, selected, onSelect }: { id: string; selected?: string; onSelect: Select }) {
   return (
-    <a className={`id${id === selected ? " selected" : ""}`} onClick={() => onSelect({ id })}>
+    <a className={`id${id === selected ? " selected" : ""}`} {...act(() => onSelect({ id }))}>
       {id}
     </a>
   );
@@ -38,64 +42,120 @@ function Value({ value, selected, onSelect }: { value: string; selected?: string
 
 // ---- Goal stack ----
 
+/** States are indented by depth up to this many levels. */
+const STACK_INDENT_LEVELS = 8;
+
 export function GoalStack({
   index,
   selection,
   onSelect,
   onLocate,
+  onStopOnOperator,
 }: {
   index: WmIndex | null;
   selection: Selection;
   onSelect: Select;
   /** Shows a trace line. */
   onLocate: (traceIndex: number) => void;
+  /** Adds a breakpoint on an operator's name. */
+  onStopOnOperator?: (name: string) => void;
 }) {
+  // Long runs of the same impasse fold to one line until opened.
+  const [openRuns, setOpenRuns] = useState(false);
+  const stack = index?.view.stack ?? [];
+  const rows: StackRow[] = openRuns ? stack.map((state) => ({ kind: "state", state })) : foldStack(stack, selection.id);
+  const folded = rows.some((r) => r.kind === "run");
+  // Each level is indented a little, up to a limit; deeper ones show their depth.
+  const indent = (depth: number) => Math.min(depth - 1, STACK_INDENT_LEVELS) * 10;
   return (
     <section className="panel goal-stack" aria-label="State stack">
-      <h2>State stack</h2>
+      <h2>
+        State stack
+        {stack.length > 1 && <span className="muted count"> {stack.length} states</span>}
+        {(folded || openRuns) && stack.length >= FOLD_RUN && (
+          <button type="button" className="link" onClick={() => setOpenRuns((o) => !o)}>
+            {openRuns ? "fold repeats" : "show all"}
+          </button>
+        )}
+      </h2>
       {!index ? (
         <p className="muted">Stopped agents show their states here.</p>
       ) : (
         <ol>
-          {index.view.stack.map((s) => (
-            <li
-              key={s.id}
-              className={selection.id === s.id ? "current" : undefined}
-              style={{ paddingLeft: (s.depth - 1) * 12 }}
-            >
-              <a
-                className="state-tag"
-                title={
-                  s.startDecision !== undefined
-                    ? `Started at decision ${s.startDecision}: click to show it in the trace`
-                    : undefined
-                }
-                onClick={() => s.traceIndex !== undefined && onLocate(s.traceIndex)}
-              >
-                S:
-              </a>{" "}
-              <IdLink id={s.id} selected={selection.id} onSelect={onSelect} />
-              {s.impasse && <span className="impasse"> {s.impasse}</span>}
-              {s.operator && (
-                <div className="operator" style={{ paddingLeft: 12 }}>
-                  O:{" "}
+          {rows.map((row) => {
+            if (row.kind === "run") {
+              const first = row.states[0]!;
+              const last = row.states[row.states.length - 1]!;
+              return (
+                <li key={`run-${first.id}`} className="run" style={{ paddingLeft: indent(first.depth) }}>
                   <a
-                    className={`id${selection.id === s.operator.id ? " selected" : ""}`}
-                    title="Show its preferences"
-                    onClick={() => onSelect({ id: s.operator!.id, prefState: s.id })}
+                    title={`${first.id} to ${last.id} (depths ${first.depth} to ${last.depth}): click to show them all`}
+                    onClick={() => setOpenRuns(true)}
                   >
-                    {s.operator.id}
-                  </a>{" "}
-                  ({s.operator.name})
-                </div>
-              )}
-              {!s.operator && (
-                <div className="operator muted" style={{ paddingLeft: 12 }}>
-                  <a onClick={() => onSelect({ prefState: s.id, id: selection.id })}>no operator</a>
-                </div>
-              )}
-            </li>
-          ))}
+                    ⋮ {row.states.length} more × {row.impasse}
+                  </a>
+                </li>
+              );
+            }
+            const s = row.state;
+            return (
+              <li
+                key={s.id}
+                className={selection.id === s.id ? "current" : undefined}
+                style={{ paddingLeft: indent(s.depth) }}
+              >
+                {s.depth - 1 > STACK_INDENT_LEVELS && (
+                  <span className="deep" title={`Depth ${s.depth}`}>
+                    {s.depth}›
+                  </span>
+                )}
+                <a
+                  className="state-tag"
+                  title={
+                    s.startDecision !== undefined
+                      ? `Started at decision ${s.startDecision}: click to show it in the trace`
+                      : undefined
+                  }
+                  {...act(() => s.traceIndex !== undefined && onLocate(s.traceIndex))}
+                >
+                  S:
+                </a>{" "}
+                <IdLink id={s.id} selected={selection.id} onSelect={onSelect} />
+                {s.impasse && <span className="impasse"> {s.impasse}</span>}
+                {s.operator && (
+                  <div className="operator" style={{ paddingLeft: 12 }}>
+                    O:{" "}
+                    <a
+                      className={`id${selection.id === s.operator.id ? " selected" : ""}`}
+                      title="Show its preferences"
+                      {...act(() => onSelect({ id: s.operator!.id, prefState: s.id }))}
+                    >
+                      {s.operator.id}
+                    </a>{" "}
+                    ({s.operator.name})
+                    {onStopOnOperator && (
+                      <button
+                        type="button"
+                        className="stop-on"
+                        title={`Add a breakpoint: stop when operator ${s.operator.name} is selected`}
+                        aria-label={`Stop when operator ${s.operator.name} is selected`}
+                        onClick={() => onStopOnOperator(s.operator!.name)}
+                      >
+                        ●
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!s.operator && (
+                  <div className="operator muted" style={{ paddingLeft: 12 }}>
+                    <a title="Show the preferences in this state" {...act(() => onSelect({ prefState: s.id, id: selection.id }))}>
+                      no operator
+                    </a>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ol>
       )}
     </section>
@@ -143,12 +203,21 @@ export function Inspector({
     setSeenRule(matchRule?.n);
     if (matchRule) setTab("matches");
   }
-  // Clicking an operator in the goal stack opens its preferences.
+  // Clicking an operator in the goal stack opens its preferences; selecting
+  // any other identifier (in the trace, the stack or a rule's matches)
+  // shows it in working memory, whichever tab was open.
   const [seenPref, setSeenPref] = useState(selection.prefState);
-  if (selection.prefState !== seenPref) {
+  const [seenId, setSeenId] = useState(selection.id);
+  if (selection.prefState !== seenPref || selection.id !== seenId) {
+    const prefs = selection.prefState !== seenPref && selection.prefState !== undefined;
+    const id = selection.id !== seenId && selection.id !== undefined;
     setSeenPref(selection.prefState);
-    if (selection.prefState) setTab("prefs");
+    setSeenId(selection.id);
+    if (prefs) setTab("prefs");
+    else if (id) setTab("wm");
   }
+  // While looking back, these two tabs still show the agent as it is now.
+  const past = index?.view.lookingBack === true;
 
   return (
     <section className="panel inspector" aria-label="Inspector">
@@ -157,10 +226,10 @@ export function Inspector({
           Working memory
         </button>
         <button type="button" role="tab" aria-selected={tab === "prefs"} onClick={() => setTab("prefs")}>
-          Preferences
+          Preferences{past && <span className="now-tag"> now</span>}
         </button>
         <button type="button" role="tab" aria-selected={tab === "matches"} onClick={() => setTab("matches")}>
-          Rule matches
+          Rule matches{past && <span className="now-tag"> now</span>}
         </button>
       </div>
       {tab === "matches" ? (
@@ -175,17 +244,7 @@ export function Inspector({
         />
       ) : !index ? (
         <p className="muted">Working memory is read when the agent stops.</p>
-      ) : tab === "wm" ? (
-        <WorkingMemory
-          client={client}
-          printDepth={printDepth}
-          threadId={threadId}
-          index={index}
-          selection={selection}
-          onSelect={onSelect}
-          onRule={onRule}
-        />
-      ) : (
+      ) : tab === "wm" ? null : (
         <Preferences
           client={client}
           threadId={threadId}
@@ -195,8 +254,33 @@ export function Inspector({
           onRule={onRule}
         />
       )}
+      {/* Kept while another tab shows, so its pins, filter, pattern, graph and Back stay. */}
+      {index && (
+        <div className="wm-keep" hidden={tab !== "wm"}>
+          <WorkingMemory
+            client={client}
+            printDepth={printDepth}
+            threadId={threadId}
+            index={index}
+            selection={selection}
+            onSelect={onSelect}
+            onRule={onRule}
+          />
+        </div>
+      )}
     </section>
   );
+}
+
+const PINS_KEY = "soar-debugger.pins";
+
+function loadPins(): string[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(PINS_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(0, 20) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** How many roots Back remembers. */
@@ -221,6 +305,13 @@ function WorkingMemory({
 }) {
   const root = selection.id && index.present(selection.id) ? selection.id : (index.bottomState() ?? "S1");
   const [graph, setGraph] = useState(false);
+  // The graph spread over the middle of the window: the inspector is narrow for it.
+  const [wide, setWideRaw] = useState(false);
+  const setWide = (change: boolean | ((w: boolean) => boolean)) => {
+    const next = typeof change === "function" ? change(wide) : change;
+    setWideRaw(next);
+    document.querySelector(".panel.inspector")?.closest(".right")?.classList.toggle("wide-graph", next);
+  };
   // The roots seen on the way here, the present one last, for Back. A root
   // nobody picked (the default one) only takes the place of the last.
   const [trail, setTrail] = useState({ threadId, ids: [root] });
@@ -235,7 +326,18 @@ function WorkingMemory({
     setTrail({ threadId, ids: trail.ids.slice(0, trail.ids.lastIndexOf(backTo) + 1) });
     onSelect({ id: backTo });
   };
-  const [pins, setPins] = useState<string[]>([]);
+  // Pinned identifiers are kept between sessions (the input link is I2 in every run).
+  const [pins, setPinsRaw] = useState<string[]>(loadPins);
+  const setPins = (change: (pins: string[]) => string[]) =>
+    setPinsRaw((p) => {
+      const next = change(p);
+      try {
+        localStorage.setItem(PINS_KEY, JSON.stringify(next));
+      } catch {
+        // Then the pins last for this session only.
+      }
+      return next;
+    });
   const [filter, setFilter] = useState("");
   const [patternText, setPatternText] = useState("");
   const [hits, setHits] = useState<PatternHit[] | null>(null);
@@ -291,7 +393,17 @@ function WorkingMemory({
         <span>
           Root <IdLink id={root} selected={selection.id} onSelect={onSelect} />
         </span>
-        <button type="button" aria-pressed={graph} onClick={() => setGraph((g) => !g)}>
+        {graph && (
+          <button
+            type="button"
+            aria-pressed={wide}
+            title={wide ? "Put the graph back in the inspector" : "Show the graph over the trace, with room for more levels"}
+            onClick={() => setWide((w) => !w)}
+          >
+            {wide ? "Narrow" : "Wide"}
+          </button>
+        )}
+        <button type="button" aria-pressed={graph} onClick={() => (setGraph((g) => !g), setWide(false))}>
           {graph ? "Tree" : "Graph"}
         </button>
         <button
@@ -524,7 +636,7 @@ function WmChildren({
               <a
                 className={`support support-${sup.support.toLowerCase()}`}
                 title={sup.rule ? `${sup.support}-support from ${sup.rule}` : `${sup.support}-support`}
-                onClick={() => sup.rule && onRule?.(sup.rule)}
+                {...act(() => sup.rule && onRule?.(sup.rule))}
               >
                 {sup.support.toLowerCase()}
               </a>
@@ -645,7 +757,12 @@ export function WmGraph({
       {edges.map((e) => (
         <g key={e.key} className={e.added ? "edge added" : "edge"}>
           <line x1={e.a.x + 50} y1={e.a.y} x2={e.b.x} y2={e.b.y} />
-          <text x={(e.a.x + 50 + e.b.x) / 2} y={(e.a.y + e.b.y) / 2 - 3}>
+          {/* Near its target: the labels of one node's many arrows then stand a row apart, not in a pile. */}
+          <text
+            x={e.a.x + 50 + (e.b.x - e.a.x - 50) * 0.86}
+            y={e.a.y + (e.b.y - e.a.y) * 0.86 - 3}
+            textAnchor="end"
+          >
             {e.label}
           </text>
         </g>
@@ -758,8 +875,8 @@ function Preferences({
                       {p.rule && (
                         <>
                           {" "}
-                          <a className="rule" onClick={() => onRule(p.rule!)}>
-                            {p.rule}
+                          <a className="rule" {...act(() => onRule(p.rule!))}>
+                            <WrappingRuleName name={p.rule} />
                           </a>
                         </>
                       )}

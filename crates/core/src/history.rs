@@ -324,6 +324,9 @@ struct KeyframeRef {
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
+/// The decisions kept per rule for its firing history (the oldest go first).
+const MAX_RULE_FIRINGS: usize = 20_000;
+
 /// One agent's history.
 pub struct History {
     path: PathBuf,
@@ -338,6 +341,9 @@ pub struct History {
     current: u64,
     /// Decisions where the recording did not match the kernel.
     gaps: Vec<u64>,
+    /// Each rule's firings: decision, how many, and the trace line they
+    /// would stand at. Kept whatever the user's watch level shows.
+    rule_firings: HashMap<String, Vec<(u64, u32, u64)>>,
     output_link: Option<String>,
     input_ids: HashSet<String>,
     /// Identifiers of `^smem`/`^epmem` links, and of their `^command` and
@@ -385,6 +391,7 @@ impl History {
             live: None,
             current: 0,
             gaps: Vec::new(),
+            rule_firings: HashMap::new(),
             output_link: None,
             input_ids: HashSet::new(),
             memory_links: HashMap::new(),
@@ -411,6 +418,12 @@ impl History {
 
     pub fn gaps(&self) -> &[u64] {
         &self.gaps
+    }
+
+    /// The decisions in which `rule` fired, with how often and the trace
+    /// line the firings stand at (or would, were they shown).
+    pub fn rule_firings(&self, rule: &str) -> &[(u64, u32, u64)] {
+        self.rule_firings.get(rule).map_or(&[], Vec::as_slice)
     }
 
     /// The store's size in bytes.
@@ -602,6 +615,17 @@ impl History {
             TraceKind::Firing => {
                 if let Some(rule) = &item.rule {
                     seen.push(Observed::Firing(rule.clone()));
+                    let decision = self.decisions.last().map_or(self.current, |r| r.decision);
+                    let fired = self.rule_firings.entry(rule.clone()).or_default();
+                    match fired.last_mut() {
+                        Some(last) if last.0 == decision => last.1 += 1,
+                        _ => {
+                            if fired.len() >= MAX_RULE_FIRINGS {
+                                fired.drain(..MAX_RULE_FIRINGS / 4);
+                            }
+                            fired.push((decision, 1, trace_index));
+                        }
+                    }
                 }
                 if let Some(rec) = self.decisions.last_mut() {
                     rec.firings += 1;
@@ -762,6 +786,14 @@ impl History {
                     }];
                 } else {
                     stack.truncate(depth - 1);
+                    // Only an operator no-change impasse leaves the state
+                    // above with its operator: a tie, a conflict or a state
+                    // no-change means none is selected there any more.
+                    if line.name != "operator no-change"
+                        && let Some(above) = stack.last_mut()
+                    {
+                        above.operator = None;
+                    }
                     stack.push(GoalState {
                         id: line.id.clone(),
                         depth: depth as u32,
@@ -834,6 +866,9 @@ impl History {
         }
         self.keyframes.retain(|k| k.decision <= d && k.offset < end);
         self.gaps.retain(|g| *g <= d);
+        for fired in self.rule_firings.values_mut() {
+            fired.retain(|f| f.0 <= d);
+        }
         self.current = d;
         self.live = Some(
             snapshot
@@ -1033,6 +1068,10 @@ mod tests {
         h.observe(&wme_item(true, 13, "S1", "count", "2"), 4);
         h.observe(&TraceItem::state(3, 2, "S2", "state no-change"), 5);
 
+        // Every firing is kept per rule, with its decision.
+        assert_eq!(h.rule_firings("apply*init"), &[(1, 1, 1)]);
+        assert!(h.rule_firings("never").is_empty());
+
         let at1 = h.snapshot_at(1).unwrap();
         assert_eq!(at1.wmes.len(), 4);
         assert!(at1.wmes.iter().any(|x| x.timetag == 10));
@@ -1049,7 +1088,9 @@ mod tests {
         assert_eq!(h.records(1, 3).len(), 3);
         let stack = h.stack_at(3);
         assert_eq!(stack.len(), 2);
-        assert_eq!(stack[0].operator.as_ref().unwrap().name, "count");
+        // A state no-change under S1 means its operator is gone.
+        assert!(stack[0].operator.is_none());
+        assert_eq!(h.stack_at(2)[0].operator.as_ref().unwrap().name, "count");
         assert_eq!(stack[1].impasse.as_deref(), Some("state no-change"));
 
         // A stop that agrees with the recording is no gap; one that does
