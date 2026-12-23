@@ -22,7 +22,7 @@ import { isStopCommand } from "./soarText";
 import { DatamapView } from "./DatamapView";
 import { MemoriesView } from "./MemoriesView";
 import { RulesView } from "./RulesView";
-import { GoalStack, Inspector } from "./StateViews";
+import { DesiredsPanel, GoalStack, Inspector } from "./StateViews";
 import { WmIndex, type Selection, type WmView } from "./state";
 import { Timeline } from "./Timeline";
 import { BreakpointsPanel, useBreakpoints } from "./BreakpointsPanel";
@@ -969,6 +969,7 @@ export function App({ transport }: { transport: Transport }) {
             setNotice(`Added a breakpoint: stop when operator ${name} is selected.`);
           }}
         />
+        <DesiredsPanel index={wm} selection={selection} onSelect={setSelection} />
       </aside>
 
       <main className="center" hidden={layout !== "debug"}>

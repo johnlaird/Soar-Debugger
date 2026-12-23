@@ -8,12 +8,15 @@ import { RuleMatches } from "./RuleMatches";
 import { WrappingRuleName, act } from "./links";
 import {
   FOLD_RUN,
+  desiredsOf,
   foldStack,
   type StackRow,
   isIdentifier,
   matchPattern,
   parsePattern,
   type Candidate,
+  type DesiredGroup,
+  type DesiredStatus,
   type PatternHit,
   type Selection,
   type Wme,
@@ -157,6 +160,127 @@ export function GoalStack({
             );
           })}
         </ol>
+      )}
+    </section>
+  );
+}
+
+// ---- Desireds ----
+
+const STATUS_SIGN: Record<DesiredStatus, string> = { achieved: "✓", unachieved: "○", failed: "✗", unmarked: "?" };
+const STATUS_TEXT: Record<DesiredStatus, string> = {
+  achieved: "achieved",
+  unachieved: "not achieved",
+  failed: "failed",
+  unmarked: "marked neither achieved nor unachieved",
+};
+const GROUP_TITLE: Record<DesiredGroup["kind"], string> = {
+  desireds: "",
+  desired: "",
+  "termination-desireds": "Ends the loop when achieved",
+};
+
+/**
+ * The desireds of one state: the one last clicked in the stack, or the
+ * lowest that has any (selection and evaluation substates often have
+ * none, and the panel would keep going blank). Selecting anything else leaves it where it is, so the identifiers
+ * listed here can be looked at in the inspector.
+ */
+export function DesiredsPanel({
+  index,
+  selection,
+  onSelect,
+}: {
+  index: WmIndex | null;
+  selection: Selection;
+  onSelect: Select;
+}) {
+  const stack = index?.view.stack ?? [];
+  const bottom = index?.bottomState();
+  const inStack = (id: string | undefined) => id !== undefined && stack.some((s) => s.id === id);
+  // The state that was clicked; null follows the lowest one.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [seen, setSeen] = useState(selection);
+  if (selection !== seen) {
+    setSeen(selection);
+    const state = [selection.prefState, selection.id].find(inStack);
+    if (state !== undefined) setPicked(state === bottom ? null : state);
+    else if (selection.id === undefined && selection.prefState === undefined) setPicked(null);
+  }
+  /** The lowest state with desireds, counting up from one. */
+  const lowestWithSome = (from: string | undefined) => {
+    if (!index || from === undefined) return undefined;
+    const at = stack.findIndex((s) => s.id === from);
+    return stack
+      .slice(0, at + 1)
+      .reverse()
+      .find((s) => desiredsOf(index, s.id).length > 0)?.id;
+  };
+  const clicked = picked !== null && inStack(picked) ? picked : undefined;
+  const state = clicked ?? lowestWithSome(bottom) ?? bottom;
+  const groups = index && state !== undefined ? desiredsOf(index, state) : [];
+  const nearest = groups.length === 0 ? lowestWithSome(state) : undefined;
+  const all = groups.filter((g) => g.kind !== "termination-desireds").flatMap((g) => g.desireds);
+  const achieved = all.filter((d) => d.status === "achieved").length;
+
+  return (
+    <section className="panel desireds" aria-label="Desireds">
+      <h2>
+        Desireds
+        {state !== undefined && (
+          <span className="muted count">
+            {" "}
+            of {state}
+            {all.length > 0 && ` · ${achieved} of ${all.length} achieved`}
+          </span>
+        )}
+        {clicked !== undefined && (
+          <button type="button" className="link" title="Follow the lowest state again" onClick={() => setPicked(null)}>
+            lowest
+          </button>
+        )}
+      </h2>
+      {clicked === undefined && state !== bottom && <p className="muted lowest-note">The lowest state, {bottom}, has none.</p>}
+      {!index ? (
+        <p className="muted">Stopped agents show their desireds here.</p>
+      ) : groups.length === 0 ? (
+        <p className="muted">
+          {state} has no desireds.
+          {nearest !== undefined && (
+            <>
+              {" "}
+              Nearest above:{" "}
+              <a className="id" {...act(() => setPicked(nearest))}>
+                {nearest}
+              </a>
+            </>
+          )}
+        </p>
+      ) : (
+        groups.map((g) => (
+          <div key={g.id ?? g.kind} className="desired-group">
+            {(GROUP_TITLE[g.kind] || g.standing || g.outcome === "failed") && (
+              <div className="muted">
+                {GROUP_TITLE[g.kind]}
+                {g.standing && <span title="Conditions to keep, not a goal to reach">Standing</span>}
+                {g.outcome === "failed" && <span className="desired-failed"> The state marks these as failed.</span>}
+              </div>
+            )}
+            <ul>
+              {g.desireds.map((d) => (
+                <li key={d.id} className={`desired-${d.status}`}>
+                  <span className="sign" role="img" aria-label={STATUS_TEXT[d.status]} title={STATUS_TEXT[d.status]}>
+                    {STATUS_SIGN[d.status]}
+                  </span>
+                  <span>
+                    <Value value={d.id} selected={selection.id} onSelect={onSelect} /> {d.text}
+                    {d.alternatives.length > 0 && <span className="muted"> or {d.alternatives.join(", ")}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
       )}
     </section>
   );
