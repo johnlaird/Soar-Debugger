@@ -608,6 +608,23 @@ describe("App", () => {
     expect(screen.getByRole("toolbar", { name: "Commands" })).toBe(bar);
   });
 
+  it("shows a rule that Visual Soar asks about", async () => {
+    const core = await attached();
+    const send = (action: string, message: string) =>
+      act(() => core.emit("soar/ruleFromEditor", { threadId: 1, name: "wait*apply", action, message }));
+    // Loading leaves the layout alone.
+    send("loaded", "Loaded wait*apply in soar1.");
+    expect(await screen.findByText("Loaded wait*apply in soar1.")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Rules" }).getAttribute("aria-selected")).toBe("false");
+    send("matches", "Showing the matches of wait*apply in soar1.");
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Rules" }).getAttribute("aria-selected")).toBe("true"),
+    );
+    await waitFor(() =>
+      expect(core.requests.some((r) => r.command === "soar/rule" && JSON.stringify(r.arguments).includes("wait*apply"))).toBe(true),
+    );
+  });
+
   it("searches the trace", async () => {
     await attached();
     type("print s1");

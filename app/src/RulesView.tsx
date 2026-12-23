@@ -296,6 +296,7 @@ function RuleBody({
   const [editError, setEditError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const m = detail.matches;
+  const inAgent = detail.entered ?? detail.source ?? detail.text;
   const numbers = conditionNumbers(m);
   const where = detail.file ? `${basename(detail.file)}${detail.line ? ` : ${detail.line}` : ""}` : "no source file";
 
@@ -321,21 +322,25 @@ function RuleBody({
 
   const openEditor = () => {
     const visualSoar = localStorage.getItem(VISUAL_SOAR_KEY) ?? "";
+    if (visualSoar) onError("Opening the rule in Visual Soar…");
     client
-      .request<{ opened: string; project?: string | null; file: string; line: number }>("soar/openInEditor", {
+      .request<{ opened: string; atLine: boolean; file: string; line: number }>("soar/openInEditor", {
         threadId,
         name: detail.name,
         file: detail.file ?? undefined,
         line: detail.line ?? undefined,
         visualSoar: visualSoar || undefined,
       })
-      .then((r) =>
+      .then((r) => {
+        const where = `${basename(r.file)}:${r.line}`;
         onError(
-          r.opened === "visualSoar"
-            ? `Opened Visual Soar${r.project ? ` on ${basename(r.project)}` : ""}. The rule is at ${basename(r.file)}:${r.line}.`
-            : `Opened ${basename(r.file)} (rule at line ${r.line}). Set the Visual Soar program in Settings to open Visual Soar instead.`,
-        ),
-      )
+          r.atLine
+            ? `Opened ${detail.name} in Visual Soar (${where}).`
+            : r.opened === "visualSoar"
+              ? `Started Visual Soar, but it did not answer, so it may be a version that cannot be sent to a rule. The rule is at ${where}.`
+              : `Opened ${basename(r.file)} (rule at line ${r.line}). To open rules in Visual Soar, start it or set its program in Settings.`,
+        );
+      })
       .catch((e: unknown) => onError(String(e)));
   };
 
@@ -367,10 +372,10 @@ function RuleBody({
           <span title={detail.file ?? undefined}>{where}</span> · fired {detail.firings} time
           {detail.firings === 1 ? "" : "s"}
         </span>
-        <button type="button" disabled={editing !== null} onClick={() => setEditing(detail.source ?? detail.text)}>
+        <button type="button" disabled={editing !== null} onClick={() => setEditing(inAgent)}>
           Edit
         </button>
-        <button type="button" disabled={!detail.file} onClick={openEditor} title="Open the rule's file for larger edits">
+        <button type="button" disabled={!detail.file} onClick={openEditor} title="Open the rule in Visual Soar">
           Visual Soar
         </button>
         <button
@@ -458,8 +463,14 @@ function RuleBody({
             </tbody>
           </table>
           <details className="rule-text" open>
-            <summary>{detail.source ? "Source" : "Rule as the kernel prints it"}</summary>
-            <SoarCode text={detail.source ?? detail.text} />
+            <summary>
+              {detail.entered
+                ? `Rule as entered in the agent (${basename(detail.file ?? "the file")} has another version)`
+                : detail.source
+                  ? "Source"
+                  : "Rule as the kernel prints it"}
+            </summary>
+            <SoarCode text={inAgent} />
           </details>
         </>
       )}

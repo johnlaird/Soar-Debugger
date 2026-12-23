@@ -31,7 +31,8 @@
 //!
 //! Rules (stage 3): `soar/rules`, `soar/rule`, `soar/whyNot`,
 //! `soar/ruleEdit`, `soar/ruleBreak` and `soar/openInEditor`; see
-//! [`rule_requests`].
+//! [`rule_requests`]. Requests from Visual Soar arrive as
+//! `soar/ruleFromEditor` events; see [`editor_requests`].
 //!
 //! Time (stage 4): `soar/history`, `soar/setRecording`, `soar/setFast`,
 //! `soar/setBreakpoints`, `soar/breakpoints` and `soar/rerunTo`, and a
@@ -57,6 +58,7 @@
 
 mod checkpoint_requests;
 mod datamap_requests;
+mod editor_requests;
 mod history_requests;
 mod memory_requests;
 mod rule_requests;
@@ -207,6 +209,9 @@ struct AgentThread {
     /// Checks working memory against the Visual Soar datamap, once one is
     /// loaded.
     datamap: Option<Checker>,
+    /// Rules entered with `sp` since their file was sourced, by name: their
+    /// text may differ from the file's.
+    entered: HashMap<String, String>,
 }
 
 /// What the kernel's statistics said at a stop.
@@ -277,6 +282,8 @@ struct State {
     not_recording: bool,
     /// Where history files go; empty for the default.
     history_dir: PathBuf,
+    /// Where Soar tools find each other; `None` for the usual folder.
+    link_dir: Option<PathBuf>,
     breakpoints: Breakpoints,
     /// Hits since the run started, and whether a stop was asked for.
     hits: Vec<Hit>,
@@ -328,6 +335,7 @@ impl State {
             token_series: Vec::new(),
             token_track: TokenTrack::Unknown,
             datamap: self.datamap.as_ref().map(|_| Checker::new()),
+            entered: HashMap::new(),
         });
         self.threads.last_mut().expect("just pushed")
     }
@@ -1111,10 +1119,26 @@ impl Session {
                 state.sourced.push(file.clone());
                 state.datamap.is_none()
             };
+            let sourced = crate::rules::rules_in_sources(std::slice::from_ref(&file));
+            self.shared
+                .state
+                .lock()
+                .unwrap()
+                .thread_by_name(agent)
+                .entered
+                .retain(|rule, _| !sourced.contains_key(rule));
             if first_project {
                 // The datamap of the Visual Soar project the file is in.
                 self.auto_load_datamap(&file);
             }
+        }
+        if let Ok(out) = &result
+            && !rule_requests::refused(out)
+            && let Some(rule) = crate::rules::rule_name_of(command)
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            let entered = &mut state.thread_by_name(agent).entered;
+            entered.insert(rule, command.trim().to_owned());
         }
         if history::resets_agent(command) {
             {
@@ -2525,6 +2549,17 @@ mod tests {
                 !rule.to_string().contains("not yet implemented"),
                 "{kernel}: {rule}"
             );
+            // A rule entered with `sp` differs from its file until the file
+            // is sourced again.
+            assert_eq!(rule["entered"], Value::Null);
+            let edited = "sp {sub*propose*b (state <s> ^a 2) --> (<s> ^operator <o> +)}";
+            h.ok("evaluate", json!({"expression": edited}));
+            let rule = h.ok("soar/rule", json!({"name": "sub*propose*b"}));
+            assert_eq!(rule["entered"], edited);
+            let source = format!("source \"{}\"", top.to_str().unwrap().replace('\\', "/"));
+            h.ok("evaluate", json!({"expression": source}));
+            let rule = h.ok("soar/rule", json!({"name": "sub*propose*b"}));
+            assert_eq!(rule["entered"], Value::Null);
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

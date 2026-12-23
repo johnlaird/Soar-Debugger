@@ -52,6 +52,8 @@ export interface RuleDetail {
   line?: number | null;
   endLine?: number | null;
   source?: string | null;
+  /** The text entered in the agent, when the file's is different. */
+  entered?: string | null;
   firings: number;
   matches: Matches;
   history: Firing[];
