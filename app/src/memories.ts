@@ -121,6 +121,8 @@ export interface RunSummary {
    * kernel counts them (Soar-Rust); thinned to at most 2,000, keeping peaks.
    */
   tokens?: [number, number][];
+  /** Stretches of decisions, as [first, last], whose tokens were not counted (Fast Execution). */
+  tokenGaps?: [number, number][];
 }
 
 /** What the kernel's statistics said at a stop. */
@@ -164,6 +166,20 @@ export function tokenLine(series: PerfSample[]): Point[] {
 /** Rete tokens at each decision. */
 export function tokenCountLine(tokens: [number, number][]): Point[] {
   return tokens.map(([x, y]) => ({ x, y }));
+}
+
+/** Cuts a line where a gap lies between two of its points. */
+export function splitAtGaps(points: Point[], gaps: [number, number][]): Point[][] {
+  const out: Point[][] = [];
+  let g = 0;
+  points.forEach((p, i) => {
+    const prev = points[i - 1];
+    while (g < gaps.length && prev && gaps[g]![1] < prev.x) g++;
+    const cut = !prev || (g < gaps.length && gaps[g]![0] > prev.x && gaps[g]![1] < p.x);
+    if (cut) out.push([p]);
+    else out[out.length - 1]!.push(p);
+  });
+  return out;
 }
 
 export interface Point {

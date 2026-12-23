@@ -7,7 +7,7 @@
 //! | `soar/state` `{threadId, decision}` | working memory and the goal stack as they were at the end of an earlier decision, with that decision's changes marked |
 //! | `soar/state` `{threadId, marks: "decision"}` | working memory now, marking the changes of the latest decision rather than those since the previous stop |
 //! | `soar/setRecording` `{recording?, directory?}` | turns recording on or off, or moves new history files |
-//! | `soar/setFast` `{fast}` | Fast Execution: no kernel trace, history, breakpoints or per-stop sampling |
+//! | `soar/setFast` `{fast}` | Fast Execution: no kernel trace, history, breakpoints, per-stop sampling or token tracking |
 //! | `soar/setBreakpoints` `{breakpoints}` | replaces the conditional breakpoints (see [`crate::breakpoints`]) |
 //! | `soar/breakpoints` | the breakpoints with their hit counts |
 //! | `soar/rerunTo` `{threadId, decision}` | `init-soar`, then runs to the decision (exact only for a deterministic environment) |
@@ -154,8 +154,8 @@ impl Session {
     }
 
     /// Turns Fast Execution on or off. On, the kernel traces nothing and
-    /// sends no trace events; the history, breakpoints and per-stop
-    /// sampling pause. Off, the user's trace settings come back and, when
+    /// sends no trace events; the history, breakpoints, per-stop sampling
+    /// and the kernel's token tracking pause. Off, the user's trace settings come back and, when
     /// recording, a keyframe starts the history again.
     fn set_fast(&self, req: &Request) -> Outcome {
         let on = req
@@ -174,6 +174,9 @@ impl Session {
             adapter.set_fast(on).map_err(|e| e.to_string())?;
         }
         self.shared.apply_trace_settings();
+        if let Some(adapter) = &adapter {
+            self.shared.pause_or_resume_tokens(&**adapter, &agents);
+        }
         if changed {
             let note = if on {
                 "Fast Execution on: no trace, timeline or breakpoints until it is turned off."

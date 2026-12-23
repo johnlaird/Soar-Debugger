@@ -10,6 +10,7 @@ import {
   retrievedEpisode,
   rlLines,
   tokenCountLine,
+  splitAtGaps,
   tokenLine,
   wmeLines,
   type RunSummary,
@@ -50,6 +51,13 @@ describe("memories", () => {
   it("plots rete tokens at each decision", () => {
     expect(tokenCountLine([[1, 40], [2, 44]])).toEqual([{ x: 1, y: 40 }, { x: 2, y: 44 }]);
     expect(tokenCountLine([])).toEqual([]);
+  });
+
+  it("cuts a line at its gaps", () => {
+    const at = (...xs: number[]) => xs.map((x) => ({ x, y: 1 }));
+    expect(splitAtGaps(at(1, 2, 9, 12, 20), [[3, 8], [13, 19]])).toEqual([at(1, 2), at(9, 12), at(20)]);
+    expect(splitAtGaps(at(1, 5), [])).toEqual([at(1, 5)]);
+    expect(splitAtGaps([], [[1, 2]])).toEqual([]);
   });
 
   it("finds firings and memory marks in the history", () => {
