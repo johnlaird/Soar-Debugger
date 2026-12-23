@@ -185,8 +185,21 @@ The **Rules** layout answers "why didn't this rule fire?".
 - **Instantiations:** for a rule that matches, each match with its variable bindings.
 - **Firing history:** the decisions where the rule fired, linked to the trace and the timeline. It is drawn from the recorded history (section 9), so it does not depend on the watch level; firings during Fast Execution or with recording off are not in it, and the panel says when that is so.
 - **Why-not:** type a pattern you expected in working memory; the debugger lists the rules that could create it and shows how far each one matches.
-- **Edit:** press **Edit**, change the rule, then **Enter in agent** (re-enters it with `sp`) or **Enter and save to file…** (also writes it back to its source file, after showing you the lines that will change). An edit you have not entered is kept while you visit another layout, and the debugger asks before another rule replaces it. For larger edits, **Visual Soar** opens your Visual Soar project and tells you the rule's file and line (set the Visual Soar program once, under **Programs** in the Settings layout). Visual Soar cannot yet open at a line by itself.
+- **Edit:** press **Edit**, change the rule, then **Enter in agent** (re-enters it with `sp`) or **Enter and save to file…** (also writes it back to its source file, after showing you the lines that will change). An edit you have not entered is kept while you visit another layout, and the debugger asks before another rule replaces it. For larger edits, **Visual Soar** opens the rule there (below). When the agent has a version of the rule that its file does not, the rule view shows the agent's and says so.
 - **Stop on fire:** adds a "Rule fires" breakpoint on the rule to the breakpoints panel of the Run layout (section 9), where it is listed, switched off or removed like any other, and its hits are reported the same way. Rules with one have a red dot in the browser.
+
+### Working with Visual Soar
+
+The debugger and Visual Soar can send rules to each other while both run on the same computer. This needs a Visual Soar with **Load Rule in Debugger** in its Runtime menu; older versions only open the project.
+
+**From the debugger:** the **Visual Soar** button in the rule view brings Visual Soar to the front with the rule's file open at the rule. It uses the Visual Soar that has the rule's project open. If there is none, it starts Visual Soar on that project; for that, set the program once under **Programs** in the Settings layout (on Windows, the `VisualSoar.bat` in your Soar folder). Without a Visual Soar, the file opens in the system editor.
+
+**From Visual Soar:** click in a rule, then choose from the editor's **Runtime** menu, or from its right-click menu:
+
+- **Load Rule in Debugger** (F8) enters the rule in the agent the debugger is showing, as it stands in the editor, saved or not. It replaces the agent's rule of that name. The status bar says whether Soar accepted it; Soar's errors are in the feedback list.
+- **Show Matches in Debugger** (F9) brings the debugger to the front with the rule in the Rules layout: its match counts, the condition that fails and its instantiations. These are for the rule the agent has, so load an edited rule first.
+
+Both need the agent to be stopped. Visual Soar does not have to be connected to the kernel (its Soar Runtime menu) for them. With several debuggers open, the one whose agent has rules from that file is used.
 
 ## 9. Time: the timeline, looking back and breakpoints
 

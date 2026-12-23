@@ -292,6 +292,18 @@ export function App({ transport }: { transport: Transport }) {
             setLost(lastOutput.current.replace(/^Kernel disconnected: /, "") || "the kernel closed the connection");
           }
           break;
+        case "soar/ruleFromEditor": {
+          // Visual Soar loaded a rule in the agent shown, or asks for its matches.
+          const threadId = body.threadId as number;
+          setNotice(String(body.message));
+          bump(threadId);
+          bumpState(true);
+          if (body.action === "matches") {
+            setCurrent(threadId);
+            showRule(String(body.name));
+          }
+          break;
+        }
         case "output":
           lastOutput.current = String(body.output ?? "").trim();
           setNotice(lastOutput.current);
@@ -306,7 +318,7 @@ export function App({ transport }: { transport: Transport }) {
         }
       }
     });
-  }, [client, bump, bumpState, refreshThreads, flushQueue]);
+  }, [client, bump, bumpState, refreshThreads, flushQueue, showRule]);
 
   useEffect(() => client.listen(), [client]);
 

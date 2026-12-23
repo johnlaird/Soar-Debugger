@@ -184,8 +184,9 @@ function Programs() {
         />
       </label>
       <p className="hint">
-        Used by the Visual Soar button in the Rules layout. Empty: rules open in the system editor. A launcher, a .jar
-        or a command with {"{project}"}, {"{file}"} and {"{line}"} opens Visual Soar.
+        Started by the Visual Soar button in the Rules layout when no running Visual Soar has the rule's project open:
+        its launcher (VisualSoar.bat or VisualSoar.sh), its .jar, or a command with {"{project}"}, {"{file}"} and{" "}
+        {"{line}"}. Empty: a running Visual Soar is used, or else the system editor.
       </p>
       <label className="program">
         Soar (CSoar)

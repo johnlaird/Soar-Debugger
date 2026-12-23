@@ -7,15 +7,15 @@
 //! | `soar/whyNot` `{threadId, pattern}` | rules whose actions could make a WME like `(J2 ^contents 1)`, with how far each matches |
 //! | `soar/ruleEdit` `{threadId, text, writeToFile}` | enters `sp {...}` in the kernel and, if asked, replaces the rule in its source file |
 //! | `soar/ruleBreak` `{threadId, name, enable}` | stops the run when the rule fires (`production break`) |
-//! | `soar/openInEditor` `{name? , file?, line?, visualSoar?}` | opens Visual Soar on the project holding the rule's file, or the file in the system editor |
+//! | `soar/openInEditor` `{name?, file?, line?, visualSoar?}` | opens the rule in Visual Soar, or its file in the system editor; see [`super::editor_requests`] |
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
 use super::{Outcome, Session};
+use crate::adapter::CommandOutput;
 use crate::protocol::Request;
 use crate::rules::{
     self, RULE_KINDS, RuleInfo, SourceSpan, lacks_filename_option, parse_firing_counts,
@@ -33,6 +33,13 @@ const MAX_HISTORY: usize = 1_000;
 pub(super) struct ScannedFile {
     modified: Option<SystemTime>,
     rules: Vec<(String, SourceSpan)>,
+}
+
+/// Whether the kernel turned down a rule given to `sp`.
+pub(super) fn refused(out: &CommandOutput) -> bool {
+    out.is_error
+        || out.text.contains("Production addition failed")
+        || out.text.contains("(Ignoring production")
 }
 
 impl Session {
@@ -76,7 +83,7 @@ impl Session {
     }
 
     /// Where a rule stands in its file, scanning the file if it changed.
-    fn locate(&self, file: &str, name: &str) -> Option<SourceSpan> {
+    pub(super) fn locate(&self, file: &str, name: &str) -> Option<SourceSpan> {
         let modified = std::fs::metadata(file).and_then(|m| m.modified()).ok();
         let mut state = self.shared.state.lock().unwrap();
         let fresh = state
@@ -102,7 +109,7 @@ impl Session {
 
     /// The file a rule came from: as the kernel says, or as the debugger
     /// remembers it for a rule since edited at the prompt.
-    fn rule_file(&self, name: &str, kernel_says: Option<String>) -> Option<String> {
+    pub(super) fn rule_file(&self, name: &str, kernel_says: Option<String>) -> Option<String> {
         let mut state = self.shared.state.lock().unwrap();
         match kernel_says {
             Some(f) => {
@@ -117,7 +124,11 @@ impl Session {
     /// has no `--filename` (Soar-Rust). The flag says
     /// whether the kernel named files. (Such kernels answer with a
     /// warning, which is not an error, so the text is checked too.)
-    fn print_with_files(&self, agent: &str, rest: &str) -> Result<(String, bool), String> {
+    pub(super) fn print_with_files(
+        &self,
+        agent: &str,
+        rest: &str,
+    ) -> Result<(String, bool), String> {
         match self.checked(agent, &format!("print --filename {rest}")) {
             Ok(text) if !lacks_filename_option(&text) => Ok((text, true)),
             Err(e) if !lacks_filename_option(&e) => Err(e),
@@ -127,7 +138,7 @@ impl Session {
 
     /// Rules' files as read from the files sourced through the debugger,
     /// for a kernel that cannot name them.
-    fn files_from_sources(&self) -> HashMap<String, String> {
+    pub(super) fn files_from_sources(&self) -> HashMap<String, String> {
         let sourced = self.shared.state.lock().unwrap().sourced.clone();
         rules::rules_in_sources(&sourced)
     }
@@ -215,10 +226,16 @@ impl Session {
         let matches = parse_matches(&self.checked(&agent, &format!("matches --wmes {name}"))?);
         let breaks = self.checked(&agent, "production break").unwrap_or_default();
         let breakpoint = breaks.split_whitespace().any(|w| w == name);
-        let history: Vec<Value> = {
+        let (history, entered) = {
             let mut state = self.shared.state.lock().unwrap();
             let thread = state.thread(thread_id).ok_or("the agent is gone")?;
-            let mut h = Vec::new();
+            // What the agent has, where the file says something else.
+            let entered = thread
+                .entered
+                .get(name)
+                .filter(|e| source.as_deref().is_some_and(|s| s.trim() != e.as_str()))
+                .cloned();
+            let mut h: Vec<Value> = Vec::new();
             for i in (0..thread.trace.len()).rev() {
                 let Some(r) = thread.trace.get(i) else {
                     continue;
@@ -248,7 +265,7 @@ impl Session {
                 all.reverse();
                 h = all;
             }
-            h
+            (h, entered)
         };
         Ok(json!({
             "name": name,
@@ -257,6 +274,7 @@ impl Session {
             "line": span.map(|s| s.start_line),
             "endLine": span.map(|s| s.end_line),
             "source": source,
+            "entered": entered,
             "firings": firings,
             "matches": matches,
             "history": history,
@@ -315,7 +333,7 @@ impl Session {
         }))
     }
 
-    fn rule_edit(&self, req: &Request) -> Outcome {
+    pub(super) fn rule_edit(&self, req: &Request) -> Outcome {
         let (_, agent) = self.agent_arg(req)?;
         let args = &req.arguments;
         let text = args
@@ -347,10 +365,7 @@ impl Session {
         let out = self
             .run_command(&agent, text, true)
             .map_err(|e| e.to_string())?;
-        if out.is_error
-            || out.text.contains("Production addition failed")
-            || out.text.contains("(Ignoring production")
-        {
+        if refused(&out) {
             return Err(out.text.trim().to_owned());
         }
         let mut written = None;
@@ -370,122 +385,5 @@ impl Session {
             written = Some(file);
         }
         Ok(json!({ "name": name, "output": out.text.trim(), "written": written }))
-    }
-
-    fn open_in_editor(&self, req: &Request) -> Outcome {
-        let args = &req.arguments;
-        let name = args.get("name").and_then(Value::as_str);
-        let mut file = args.get("file").and_then(Value::as_str).map(str::to_owned);
-        if file.is_none()
-            && let Some(name) = name
-        {
-            file = self.rule_file(name, None);
-        }
-        let file = file.ok_or("the rule has no known source file")?;
-        let line = args
-            .get("line")
-            .and_then(Value::as_u64)
-            .or_else(|| {
-                name.and_then(|n| self.locate(&file, n))
-                    .map(|s| u64::from(s.start_line))
-            })
-            .unwrap_or(1);
-        let project = find_visual_soar_project(Path::new(&file));
-        let program = args
-            .get("visualSoar")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let project_str = project.as_ref().map(|p| p.to_string_lossy().into_owned());
-        match program {
-            Some(program) => {
-                launch_visual_soar(program, project_str.as_deref(), &file, line)?;
-                Ok(
-                    json!({ "opened": "visualSoar", "project": project_str, "file": file, "line": line }),
-                )
-            }
-            None => {
-                super::open_with_system(&file)?;
-                Ok(
-                    json!({ "opened": "system", "project": project_str, "file": file, "line": line }),
-                )
-            }
-        }
-    }
-}
-
-/// The Visual Soar project (`.vsa.json`, or the older `.vsa`) in the
-/// file's folder or the nearest folder above it.
-fn find_visual_soar_project(file: &Path) -> Option<PathBuf> {
-    for dir in file.ancestors().skip(1).take(6) {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
-            .ok()?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                let n = p.to_string_lossy();
-                n.ends_with(".vsa.json") || n.ends_with(".vsa")
-            })
-            .collect();
-        found.sort_by_key(|p| !p.to_string_lossy().ends_with(".vsa.json"));
-        if let Some(p) = found.into_iter().next() {
-            return Some(p);
-        }
-    }
-    None
-}
-
-/// Starts Visual Soar. `program` is its launcher (`VisualSoar.sh`, `.bat`
-/// or `.jar`), or a command line with `{project}`, `{file}` and `{line}`
-/// placeholders for a Visual Soar that can open a file at a line.
-fn launch_visual_soar(
-    program: &str,
-    project: Option<&str>,
-    file: &str,
-    line: u64,
-) -> Result<(), String> {
-    let line = line.to_string();
-    let (exe, args): (String, Vec<String>) = if program.contains('{') {
-        let mut words = program.split_whitespace().map(|w| {
-            w.replace("{project}", project.unwrap_or(""))
-                .replace("{file}", file)
-                .replace("{line}", &line)
-        });
-        let exe = words.next().ok_or("the Visual Soar command is empty")?;
-        (exe, words.filter(|w| !w.is_empty()).collect())
-    } else {
-        let target = project.unwrap_or(file).to_owned();
-        if program.ends_with(".jar") {
-            (
-                "java".to_owned(),
-                vec!["-jar".to_owned(), program.to_owned(), target],
-            )
-        } else {
-            (program.to_owned(), vec![target])
-        }
-    };
-    std::process::Command::new(&exe)
-        .args(&args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not start Visual Soar ({exe}): {e}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_nearest_project() {
-        let dir = std::env::temp_dir().join(format!("vsa-test-{}", std::process::id()));
-        let sub = dir.join("agent").join("elaborations");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(dir.join("agent.vsa"), "").unwrap();
-        std::fs::write(dir.join("agent.vsa.json"), "{}").unwrap();
-        let file = sub.join("top-state.soar");
-        assert_eq!(
-            find_visual_soar_project(&file),
-            Some(dir.join("agent.vsa.json"))
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
