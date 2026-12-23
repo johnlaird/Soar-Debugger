@@ -202,9 +202,8 @@ struct AgentThread {
     /// Each decision's live rete tokens, from the kernel's per-cycle table
     /// (`stats --track`; Soar-Rust), for the Statistics graph.
     token_series: Vec<(u64, u64)>,
-    /// Whether the kernel's per-cycle table gives tokens: `None` until
-    /// probed at the first run.
-    token_track: Option<bool>,
+    /// Whether the kernel is counting tokens in that table.
+    token_track: TokenTrack,
     /// Checks working memory against the Visual Soar datamap, once one is
     /// loaded.
     datamap: Option<Checker>,
@@ -327,7 +326,7 @@ impl State {
             journal: None,
             perf_series: Vec::new(),
             token_series: Vec::new(),
-            token_track: None,
+            token_track: TokenTrack::Unknown,
             datamap: self.datamap.as_ref().map(|_| Checker::new()),
         });
         self.threads.last_mut().expect("just pushed")
@@ -381,6 +380,24 @@ struct Shared {
     seq: AtomicI64,
     disconnected: AtomicBool,
     state: Mutex<State>,
+    /// Held while token tracking is read, paused or resumed, so that a stop
+    /// and a switch to Fast Execution don't undo each other. Taken before
+    /// `state`, never while holding it.
+    token_work: Mutex<()>,
+}
+
+/// How far the kernel's per-cycle table (`stats --track`) is counting an
+/// agent's rete tokens for the Statistics graph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenTrack {
+    /// Not asked yet; asked before the first run.
+    Unknown,
+    /// The kernel doesn't count tokens, or the user turned tracking off.
+    Off,
+    /// Counting.
+    On,
+    /// The kernel can count, but Fast Execution has stopped it.
+    Paused,
 }
 
 /// One client's session.
@@ -399,6 +416,7 @@ impl Session {
             seq: AtomicI64::new(1),
             disconnected: AtomicBool::new(false),
             state: Mutex::new(State::default()),
+            token_work: Mutex::new(()),
         });
         let weak = Arc::downgrade(&shared);
         std::thread::Builder::new()
@@ -2353,6 +2371,91 @@ mod tests {
             1,
             "{table}"
         );
+    }
+
+    /// Fast Execution pauses token tracking, so the kernel keeps no rows
+    /// during long fast runs; turning it off resumes the counts, with a gap.
+    #[cfg(feature = "soar-rust")]
+    #[test]
+    fn fast_execution_pauses_token_tracking() {
+        let rules = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agents/counter.soar");
+        let run = |h: &mut Harness, n: u64| {
+            h.ok("soar/run", json!({"unit": "decision", "count": n}));
+            h.wait_event("stopped");
+        };
+        let decisions = |h: &mut Harness| -> Vec<u64> {
+            h.ok("soar/stats", json!({}))["tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p[0].as_u64().unwrap())
+                .collect()
+        };
+        // Nothing at all, not even a header, when the kernel is not tracking.
+        let table = |h: &mut Harness| {
+            h.ok(
+                "evaluate",
+                json!({"expression": "stats --cycle-csv", "context": "watch"}),
+            )["result"]
+                .as_str()
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        let mut h = Harness::empty();
+        h.ok("launch", json!({"kernel": "soar-rust", "source": rules}));
+        run(&mut h, 5);
+        assert_ne!(table(&mut h), "");
+        h.ok("soar/setFast", json!({"fast": true}));
+        assert_eq!(table(&mut h), "");
+        run(&mut h, 20);
+        run(&mut h, 5);
+        assert_eq!(table(&mut h), "");
+        assert_eq!(decisions(&mut h), [1, 2, 3, 4]);
+        h.ok("soar/setFast", json!({"fast": false}));
+        run(&mut h, 3);
+        // The decision under way when tracking resumed is counted.
+        assert_eq!(decisions(&mut h), [1, 2, 3, 4, 30, 31, 32]);
+        let stats = h.ok("soar/stats", json!({}));
+        assert_eq!(stats["tokenGaps"], json!([[5, 29]]), "{stats}");
+
+        // Tracking the user turned off stays off.
+        h.ok(
+            "evaluate",
+            json!({"expression": "stats --stop-track", "context": "repl"}),
+        );
+        run(&mut h, 1);
+        h.ok("soar/setFast", json!({"fast": true}));
+        h.ok("soar/setFast", json!({"fast": false}));
+        run(&mut h, 1);
+        assert_eq!(table(&mut h), "");
+    }
+
+    /// An agent whose first run is a fast one is not tracked during it, and
+    /// is afterwards.
+    #[cfg(feature = "soar-rust")]
+    #[test]
+    fn tokens_are_counted_after_a_fast_first_run() {
+        let rules = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agents/counter.soar");
+        let mut h = Harness::empty();
+        h.ok("launch", json!({"kernel": "soar-rust", "source": rules}));
+        h.ok("soar/setFast", json!({"fast": true}));
+        h.ok("soar/run", json!({"unit": "decision", "count": 10}));
+        h.wait_event("stopped");
+        let stats = h.ok("soar/stats", json!({}));
+        assert_eq!(stats["tokens"], json!([]), "{stats}");
+        assert_eq!(stats["tokenGaps"], json!([]), "{stats}");
+        h.ok("soar/setFast", json!({"fast": false}));
+        h.ok("soar/run", json!({"unit": "decision", "count": 3}));
+        h.wait_event("stopped");
+        let stats = h.ok("soar/stats", json!({}));
+        let first: Vec<u64> = stats["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p[0].as_u64().unwrap())
+            .collect();
+        assert_eq!(first, [10, 11, 12], "{stats}");
     }
 
     /// Kernels without a tokens column (CSoar, the fake kernel) give none.

@@ -18,6 +18,7 @@ import {
   firingsLine,
   firingsPerStopLine,
   msPerDecisionLine,
+  splitAtGaps,
   tokenCountLine,
   tokenLine,
   type ChunksReply,
@@ -361,6 +362,8 @@ interface ChartLine {
   points: Point[];
   /** Drawn against its own scale, shown on the right. */
   right?: boolean;
+  /** Stretches of decisions, as [first, last], the line does not cross. */
+  gaps?: [number, number][];
 }
 
 function LineChart({ lines, label, height = 180, legend }: { lines: ChartLine[]; label: string; height?: number; legend?: boolean }) {
@@ -414,9 +417,18 @@ function LineChart({ lines, label, height = 180, legend }: { lines: ChartLine[];
           const color = PALETTE[i % PALETTE.length];
           return (
             <g key={l.name}>
-              <polyline fill="none" stroke={color} strokeWidth={1.5} points={l.points.map((p) => `${x(p.x)},${y(p.y)}`).join(" ")}>
-                <title>{l.name}</title>
-              </polyline>
+              {splitAtGaps(l.points, l.gaps ?? []).map((part) => (
+                <polyline
+                  key={part[0]!.x}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={1.5}
+                  strokeLinecap="round"
+                  points={(part.length > 1 ? part : [part[0]!, part[0]!]).map((p) => `${x(p.x)},${y(p.y)}`).join(" ")}
+                >
+                  <title>{l.name}</title>
+                </polyline>
+              ))}
               {l.points.length < 60 &&
                 l.points.map((p, j) => (
                   <circle key={j} cx={x(p.x)} cy={y(p.y)} r={2.5} fill={color}>
@@ -729,7 +741,7 @@ function Statistics({
             <LineChart
               lines={[
                 { name: "Rule firings per decision", points: fired },
-                { name: tokenName, points: tokens, right: true },
+                { name: tokenName, points: tokens, right: true, gaps: counts.length ? data.tokenGaps : undefined },
               ]}
               label="Rule firings per decision and tokens"
               height={120}
@@ -740,6 +752,9 @@ function Statistics({
           )}
           {series.length > 0 && tokens.length === 0 && !data.tokens && (
             <p className="muted small">This kernel does not report its tokens.</p>
+          )}
+          {data.tokens && (history?.fast || (data.tokenGaps?.length ?? 0) > 0) && (
+            <p className="muted small">Rete tokens are not counted during Fast Execution.</p>
           )}
         </div>
         <div>

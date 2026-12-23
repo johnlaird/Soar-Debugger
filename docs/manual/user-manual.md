@@ -123,7 +123,7 @@ Everything is linked by one selection: clicking an identifier in the trace, the 
 | **Run** | Runs until a breakpoint, a `halt` or **Stop** (F5). |
 | **Stop** | Stops a run (Shift+F5). |
 | **Run for** N **decisions** | Runs N decisions (type N in the box). |
-| **Fast Execution** | A switch, green while on. It turns off everything that slows a run: the trace, the decision timeline and its recording, breakpoints and per-stop memory sampling. Runs then go about as fast as Soar does without the debugger. See below. |
+| **Fast Execution** | A switch, green while on. It turns off everything that slows a run: the trace, the decision timeline and its recording, breakpoints, per-stop memory sampling and token counts. Runs then go about as fast as Soar does without the debugger. See below. |
 | **Watch N** | Shows Soar's watch level and sets it (0 to 5); it decides how much of the trace is shown. It reads **Watch: custom** when the agent's settings are no plain level. The Settings layout sets each part separately (section 6). |
 | **◀◀ Back**, **◀ Step back** | In the decision timeline's header, after the phases. Soar-Rust started from the connect panel only; see section 10. |
 
@@ -135,6 +135,7 @@ While the agent runs, the trace and the decision counter follow it. The state st
 
 - Soar traces nothing and sends the debugger no trace events. The trace shows only the agent's own output (`write`), messages, your commands and each run's summary. Watch-level changes are kept and come back when Fast Execution is turned off.
 - Nothing is recorded, so the timeline doesn't grow, and the **record** switch is greyed out. Breakpoints don't stop the agent, and the built-in Soar-Rust takes no snapshots during the run, so **Step back** can't return to a decision inside a fast run. It can still go back to decisions before it, and those stay exact.
+- Soar-Rust stops counting its rete tokens, so a long fast run doesn't fill memory with a row per decision. The token graph in Statistics (section 11) has a gap for those decisions, and counting starts again when Fast Execution is turned off.
 - **Stop** still works. After a stop, the state stack, working memory and statistics show the agent as it is then.
 
 Turning it off brings back your trace settings and starts recording again from that point. The timeline shows a gap where the fast run was, and a line under its header names the decision up to which nothing was recorded. On a small test agent, 5,000 decisions took about 0.04 s with Fast Execution on, about the same as Soar alone, and about 1 s with it off.
@@ -226,7 +227,7 @@ The **Memories & statistics** layout has a tab for each memory the kernel has; t
 - **Statistics:** decision and firing counts, time per phase, firings per rule (click a rule to open it), and two graphs:
   - **Msec per decision:** the kernel's CPU time per decision, measured between stops (each stop is a point; step or run in smaller pieces for more points).
   - **Rule firings and tokens:** rule firings per decision (every decision when the history is recorded, otherwise between stops), against the rete's tokens on their own scale.
-    - **Soar-Rust** counts its live rete tokens at the end of every decision, so the graph shows **Rete tokens** for every decision, however long the runs between stops. (On a long run the graph is thinned to 2,000 points, each showing the highest count in its stretch, so peaks stay visible.) The counts come from Soar-Rust's per-cycle table (`stats --track`), which the debugger turns on before the agent's first run and empties at each stop after reading it, so `stats --cycle` at the prompt shows only the decisions since the last stop. If you turn tracking off yourself (`stats --stop-track`), the graph stops there. Going back in time drops the counts of the decisions that are run again.
+    - **Soar-Rust** counts its live rete tokens at the end of every decision, so the graph shows **Rete tokens** for every decision, however long the runs between stops. (On a long run the graph is thinned to 2,000 points, each showing the highest count in its stretch, so peaks stay visible.) The counts come from Soar-Rust's per-cycle table (`stats --track`), which the debugger turns on before the agent's first run and empties at each stop after reading it, so `stats --cycle` at the prompt shows only the decisions since the last stop. If you turn tracking off yourself (`stats --stop-track`), the graph stops there. Nothing is counted during Fast Execution (section 4): the line has a gap there. Going back in time drops the counts of the decisions that are run again.
     - **CSoar** has no token counts; the graph shows the size of its token memory in KB at each stop instead: the `token` pool in Soar's `stats -m`. Release builds of Soar grow it in whole blocks (32 KB), so it rises in steps.
 
   **Save run summary** saves a labelled summary of the run so runs can be compared.

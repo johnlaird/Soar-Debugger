@@ -19,7 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::{Outcome, PerfSample, RlSample, Session, Shared};
+use super::{Outcome, PerfSample, RlSample, Session, Shared, TokenTrack};
+use crate::adapter::KernelAdapter;
 use crate::memories::{
     self, Node, RunSummary, parse_cycle_tokens, parse_explained, parse_nodes, parse_rl,
     parse_stats, parse_table, parse_token_bytes, table_value,
@@ -459,8 +460,10 @@ impl Session {
         let mut state = self.shared.state.lock().unwrap();
         let thread = state.thread(id).ok_or("no such thread")?;
         out["series"] = json!(thread.perf_series);
-        if thread.token_track == Some(true) || !thread.token_series.is_empty() {
+        let counting = matches!(thread.token_track, TokenTrack::On | TokenTrack::Paused);
+        if counting || !thread.token_series.is_empty() {
             out["tokens"] = json!(thin_peaks(&thread.token_series, TOKEN_PLOT_POINTS));
+            out["tokenGaps"] = json!(token_gaps(&thread.token_series));
         }
         Ok(out)
     }
@@ -558,9 +561,9 @@ impl Shared {
 
     /// Asks each agent's kernel, before its first run, whether its
     /// per-cycle table (`stats --track`) counts rete tokens, and leaves
-    /// tracking on where it does (Soar-Rust). Elsewhere tracking is turned
-    /// back off: CSoar's table has no tokens and costs a database write per
-    /// decision.
+    /// tracking on where it does (Soar-Rust), unless Fast Execution is on.
+    /// Elsewhere tracking is turned back off: CSoar's table has no tokens
+    /// and costs a database write per decision.
     pub(super) fn probe_tokens(&self) {
         let Some(adapter) = self.state.lock().unwrap().adapter.clone() else {
             return;
@@ -568,61 +571,87 @@ impl Shared {
         let Ok(agents) = adapter.agents() else {
             return;
         };
+        {
+            let _work = self.token_work.lock().unwrap();
+            for agent in &agents {
+                if self.token_track(agent) != TokenTrack::Unknown {
+                    continue;
+                }
+                let ok = |cmd: &str| {
+                    adapter
+                        .execute(agent, cmd)
+                        .ok()
+                        .filter(|o| !o.is_error && !unsupported(&o.text))
+                };
+                let on = ok("stats --track").is_some()
+                    && ok("stats --cycle-csv")
+                        .is_some_and(|o| parse_cycle_tokens(&o.text).is_some());
+                if !on {
+                    let _ = adapter.execute(agent, "stats --stop-track");
+                }
+                let track = if on { TokenTrack::On } else { TokenTrack::Off };
+                self.set_token_track(agent, track);
+            }
+        }
+        self.pause_or_resume_tokens(&*adapter, &agents);
+    }
+
+    /// Stops the kernel's token tracking while Fast Execution is on, after
+    /// reading what it has, and starts it again afterwards: the table would
+    /// otherwise grow by a row a decision until the next stop.
+    pub(super) fn pause_or_resume_tokens(&self, adapter: &dyn KernelAdapter, agents: &[String]) {
+        let _work = self.token_work.lock().unwrap();
+        // Read once the lock is held, so the last switch wins.
+        let fast = self.state.lock().unwrap().fast;
         for agent in agents {
-            if self
-                .state
-                .lock()
-                .unwrap()
-                .thread_by_name(&agent)
-                .token_track
-                .is_some()
-            {
-                continue;
+            if fast && self.token_track(agent) == TokenTrack::On {
+                if self.read_tokens(adapter, agent) {
+                    let _ = adapter.execute(agent, "stats --stop-track");
+                    self.set_token_track(agent, TokenTrack::Paused);
+                }
+            } else if !fast && self.token_track(agent) == TokenTrack::Paused {
+                let _ = adapter.execute(agent, "stats --track");
+                self.set_token_track(agent, TokenTrack::On);
             }
-            let ok = |cmd: &str| {
-                adapter
-                    .execute(&agent, cmd)
-                    .ok()
-                    .filter(|o| !o.is_error && !unsupported(&o.text))
-            };
-            let on = ok("stats --track").is_some()
-                && ok("stats --cycle-csv").is_some_and(|o| parse_cycle_tokens(&o.text).is_some());
-            if !on {
-                let _ = adapter.execute(&agent, "stats --stop-track");
-            }
-            self.state
-                .lock()
-                .unwrap()
-                .thread_by_name(&agent)
-                .token_track = Some(on);
         }
     }
 
     /// Reads the decisions tracked since the last stop and empties the
     /// kernel's table (stop and start tracking again), so each stop reads
     /// only what is new and the kernel keeps no more than one run's rows.
-    /// If the user turned tracking off, sampling stops.
-    fn sample_tokens(&self, adapter: &dyn crate::adapter::KernelAdapter, agents: &[String]) {
+    fn sample_tokens(&self, adapter: &dyn KernelAdapter, agents: &[String]) {
+        let _work = self.token_work.lock().unwrap();
         for agent in agents {
-            if self.state.lock().unwrap().thread_by_name(agent).token_track != Some(true) {
-                continue;
-            }
-            let rows = adapter
-                .execute(agent, "stats --cycle-csv")
-                .ok()
-                .filter(|o| !o.is_error)
-                .and_then(|o| parse_cycle_tokens(&o.text));
-            if rows.is_some() {
+            if self.token_track(agent) == TokenTrack::On && self.read_tokens(adapter, agent) {
                 let _ = adapter.execute(agent, "stats --stop-track");
                 let _ = adapter.execute(agent, "stats --track");
             }
-            let mut state = self.state.lock().unwrap();
-            let thread = state.thread_by_name(agent);
-            match rows {
-                Some(rows) => push_token_rows(&mut thread.token_series, rows),
-                None => thread.token_track = Some(false),
-            }
         }
+    }
+
+    /// Adds the rows in the kernel's table to the agent's series. False when
+    /// the user has turned tracking off, which ends sampling.
+    fn read_tokens(&self, adapter: &dyn KernelAdapter, agent: &str) -> bool {
+        let rows = adapter
+            .execute(agent, "stats --cycle-csv")
+            .ok()
+            .filter(|o| !o.is_error)
+            .and_then(|o| parse_cycle_tokens(&o.text));
+        let Some(rows) = rows else {
+            self.set_token_track(agent, TokenTrack::Off);
+            return false;
+        };
+        let mut state = self.state.lock().unwrap();
+        push_token_rows(&mut state.thread_by_name(agent).token_series, rows);
+        true
+    }
+
+    fn token_track(&self, agent: &str) -> TokenTrack {
+        self.state.lock().unwrap().thread_by_name(agent).token_track
+    }
+
+    fn set_token_track(&self, agent: &str, track: TokenTrack) {
+        self.state.lock().unwrap().thread_by_name(agent).token_track = track;
     }
 }
 
@@ -639,15 +668,26 @@ fn push_token_rows(series: &mut Vec<(u64, u64)>, rows: Vec<(u64, u64)>) {
     }
 }
 
-/// At most about `max` points: the series cut into equal runs, each shown
-/// by its highest count, so peaks survive.
+/// The stretches of decisions, as `(first, last)`, that were not counted
+/// between ones that were: tracking was paused by Fast Execution.
+fn token_gaps(series: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    series
+        .windows(2)
+        .filter(|w| w[1].0 > w[0].0 + 1)
+        .map(|w| (w[0].0 + 1, w[1].0 - 1))
+        .collect()
+}
+
+/// About `max` points: the series cut into equal runs, each shown by its
+/// highest count, so peaks survive. No run spans a gap in the decisions.
 fn thin_peaks(series: &[(u64, u64)], max: usize) -> Vec<(u64, u64)> {
     if series.len() <= max {
         return series.to_vec();
     }
     let size = series.len().div_ceil(max);
     series
-        .chunks(size)
+        .chunk_by(|a, b| b.0 <= a.0 + 1)
+        .flat_map(|unbroken| unbroken.chunks(size))
         .filter_map(|c| {
             c.iter()
                 .copied()
@@ -817,6 +857,14 @@ mod tests {
         let series: Vec<(u64, u64)> = (1..=10).map(|d| (d, if d == 7 { 99 } else { d })).collect();
         assert_eq!(thin_peaks(&series, 20), series);
         assert_eq!(thin_peaks(&series, 2), [(5, 5), (7, 99)]);
+    }
+
+    #[test]
+    fn finds_token_gaps_and_keeps_them_when_thinning() {
+        let series = [(1, 9), (2, 1), (3, 1), (10, 4), (11, 7)];
+        assert_eq!(token_gaps(&series), [(4, 9)]);
+        assert_eq!(token_gaps(&series[..3]), []);
+        assert_eq!(thin_peaks(&series, 1), [(1, 9), (11, 7)]);
     }
 
     fn wme(t: u64, id: &str, attr: &str, value: &str) -> Wme {
