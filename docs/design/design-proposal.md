@@ -94,7 +94,7 @@ Working memory is shown as an expandable tree rooted at any identifier, with the
 - The preferences tab lists every candidate operator with its acceptable, best, better, indifferent, reject and numeric preferences, and the rules that made them, so a tie or conflict shows its cause.
 
 **Task panel (library conventions)**
-*Deferred (12 December 2026): the task panel and its conventions file were taken out of the debugger and moved to the to-do list, to come back once the Soar library's conventions file exists.*
+*Deferred (12 December 2026): the task panel and its conventions file were taken out of the debugger and moved to the to-do list, to come back once the Soar library's conventions file exists. The desireds came back on 22 December 2026 as a panel of their own below the goal stack, for one state at a time.*
 
 
 - Desireds on the top state and in each substate, with achieved marks and standing desireds labelled.
@@ -213,6 +213,7 @@ Decisions (10 December 2026):
 - **Kernel:** the SML adapter is built against Soar 9.6 while Soar-Rust's SML server is written, and the debugger is tested on both.
 - **Task panel configuration:** the conventions file lives in the Soar library and is versioned with the conventions it describes.
 - **Task panel deferred (12 December 2026):** the task panel and conventions-file support were taken out of the debugger until the library's conventions file exists; the work is on the to-do list.
+- **Desireds panel (22 December 2026):** the left column shows the desireds of one state below the goal stack: the state last clicked, or the lowest that has any. It reads the form in the library's World-Conventions (L8) directly, with no conventions file.
 - **Standalone debugger:** the debugger remains a standalone application and the main tool for running and inspecting agents.
 - **Rule editing:** single rules are edited in place; larger edits open Visual Soar at the rule's file and line.
 - **Other IDEs:** not built now, but kept possible: the core's protocol follows the Debug Adapter Protocol, so VS Code and other IDEs can later attach to the same core.

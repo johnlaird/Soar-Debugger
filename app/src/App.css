@@ -2390,13 +2390,15 @@ textarea:focus-visible {
   color: #fff;
 }
 
-.goal-stack h2 .count {
+.goal-stack h2 .count,
+.desireds h2 .count {
   font-weight: normal;
   text-transform: none;
   letter-spacing: 0;
 }
 
-.goal-stack h2 button.link {
+.goal-stack h2 button.link,
+.desireds h2 button.link {
   float: right;
   border: none;
   padding: 0;
@@ -2743,4 +2745,57 @@ a[role="link"] {
 
 .inspector .tabs {
   flex-wrap: wrap;
+}
+
+/* The desireds keep their place at the bottom of the column; each part scrolls by itself. */
+.left:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.left > .goal-stack {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.left > .desireds {
+  flex: 0 1 auto;
+  max-height: 50%;
+  overflow: auto;
+  border-top: 1px solid #d8dee4;
+}
+
+.desireds .lowest-note {
+  margin: 0 0 4px;
+  font-size: calc(12 / 13 * 1rem);
+}
+
+.desireds li {
+  display: flex;
+  gap: 6px;
+  padding: 1px 0;
+  overflow-wrap: anywhere;
+}
+
+.desireds .sign {
+  flex: none;
+  width: 1em;
+  text-align: center;
+  font-weight: 600;
+  color: #57606a;
+}
+
+.desireds .desired-achieved .sign {
+  color: #1a7f37;
+}
+
+.desireds .desired-failed,
+.desireds .desired-failed .sign {
+  color: #cf222e;
+}
+
+.desireds .desired-group + .desired-group {
+  margin-top: 6px;
 }

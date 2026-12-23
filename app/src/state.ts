@@ -173,6 +173,137 @@ function byAttr(a: Wme, b: Wme) {
   return a.attr < b.attr ? -1 : a.attr > b.attr ? 1 : a.timetag - b.timetag;
 }
 
+// ---- Desireds ----
+
+/** How a desired stands. `unmarked`: nothing in working memory says either way. */
+export type DesiredStatus = "achieved" | "unachieved" | "failed" | "unmarked";
+
+export interface Desired {
+  /** Its identifier (or the constant, for `^desired foo`). */
+  id: string;
+  status: DesiredStatus;
+  /** What it asks for, in one line: `on(b1, b2)`, `mug: clean true`. */
+  text: string;
+  /** Desireds that would do instead of this one (`^disjunction`). */
+  alternatives: string[];
+}
+
+/** One structure of desireds on a state, all of which are to be achieved. */
+export interface DesiredGroup {
+  /** The structure's identifier; none for `^desired` directly on the state. */
+  id?: string;
+  kind: "desireds" | "termination-desireds" | "desired";
+  /** Conditions to keep, not a goal to reach (`^standing true`). */
+  standing: boolean;
+  /** The state's own mark for the whole structure. */
+  outcome?: "achieved" | "failed";
+  desireds: Desired[];
+}
+
+const SUCCESS = new Set(["success", "required-success"]);
+const FAILURE = new Set(["failure", "partial-failure", "prohibit-failure", "lose"]);
+/** Attributes of a desired's object that are bookkeeping, not what is asked for. */
+const OBJECT_BOOKKEEPING = new Set(["object-handle", "duplicate-of", "anchored", "origin-object-handle"]);
+const DESIRED_BOOKKEEPING = new Set(["disjunction", "duplicate-of", "copied-from"]);
+
+/**
+ * The desireds of a state and how they stand, as the Soar library writes
+ * them: `(<s> ^desireds <ds>)` with `^desired`, `^achieved` and
+ * `^unachieved` on `<ds>` (World-Conventions L8). The older form of the
+ * selection space, `(<s> ^desired <d>)`, is read too: there the state's
+ * `^success <d>` or `^failure <d>` is the only mark.
+ */
+export function desiredsOf(index: WmIndex, state: string): DesiredGroup[] {
+  const own = index.children(state).filter((w) => !w.acceptable);
+  const outcomeOf = (value: string): DesiredGroup["outcome"] =>
+    own.some((w) => SUCCESS.has(w.attr) && w.value === value)
+      ? "achieved"
+      : own.some((w) => FAILURE.has(w.attr) && w.value === value)
+        ? "failed"
+        : undefined;
+  const desired = (id: string, status: DesiredStatus): Desired => ({
+    id,
+    status,
+    text: describeDesired(index, id),
+    alternatives: values(index, id, "disjunction"),
+  });
+
+  const groups: DesiredGroup[] = [];
+  for (const kind of ["desireds", "termination-desireds"] as const) {
+    for (const id of values(index, state, kind)) {
+      const achieved = new Set(values(index, id, "achieved"));
+      const unachieved = new Set(values(index, id, "unachieved"));
+      groups.push({
+        id,
+        kind,
+        standing: values(index, id, "standing").includes("true"),
+        outcome: outcomeOf(id),
+        desireds: values(index, id, "desired").map((d) =>
+          desired(d, achieved.has(d) ? "achieved" : unachieved.has(d) ? "unachieved" : "unmarked"),
+        ),
+      });
+    }
+  }
+  const plain = values(index, state, "desired");
+  if (plain.length > 0) {
+    groups.push({
+      kind: "desired",
+      standing: false,
+      desireds: plain.map((d) => desired(d, outcomeOf(d) ?? "unachieved")),
+    });
+  }
+  return groups;
+}
+
+function values(index: WmIndex, id: string, attr: string): string[] {
+  return index
+    .children(id)
+    .filter((w) => w.attr === attr && !w.acceptable)
+    .map((w) => w.value);
+}
+
+/** A constant without its `|quotes|`. */
+function plainText(value: string): string {
+  return value.length > 2 && value.startsWith("|") && value.endsWith("|") ? value.slice(1, -1) : value;
+}
+
+/** What a desired asks for, in one line. */
+function describeDesired(index: WmIndex, id: string): string {
+  const handleOf = (v: string) => values(index, v, "object-handle")[0];
+  const parts = index
+    .children(id)
+    .filter((w) => !w.acceptable && !DESIRED_BOOKKEEPING.has(w.attr))
+    .map((w) => {
+      const handle = handleOf(w.value);
+      if (w.attr === "object" && handle !== undefined) {
+        const asked = index.children(w.value).filter((a) => !a.acceptable && !OBJECT_BOOKKEEPING.has(a.attr));
+        // With only a handle, the object is to be found in the world.
+        const text = asked.map((a) => `${a.attr} ${describeValue(index, a.value, [id, w.value])}`).join(", ");
+        return `${plainText(handle)}: ${text || "anchored"}`;
+      }
+      if (w.attr === "holding-object" && handle !== undefined) return `holding ${plainText(handle)}`;
+      const args = ["argument1", "argument2"].map((a) => values(index, w.value, a)[0]);
+      if (args[0] !== undefined && args[1] !== undefined) {
+        return `${w.attr}(${args.map((a) => describeValue(index, a!, [id])).join(", ")})`;
+      }
+      return `${w.attr} ${describeValue(index, w.value, [id])}`;
+    });
+  return parts.join(", ");
+}
+
+/** How many levels below a desired are spelled out. */
+const DESCRIBE_DEPTH = 3;
+
+/** An object by its handle or name, any other structure by its attributes. */
+function describeValue(index: WmIndex, value: string, above: string[]): string {
+  if (!isIdentifier(value)) return plainText(value);
+  const label = values(index, value, "object-handle")[0] ?? values(index, value, "name")[0];
+  if (label !== undefined && !isIdentifier(label)) return plainText(label);
+  const own = index.children(value).filter((w) => !w.acceptable);
+  if (own.length === 0 || above.includes(value) || above.length > DESCRIBE_DEPTH) return value;
+  return `(${own.map((w) => `${w.attr} ${describeValue(index, w.value, [...above, value])}`).join(", ")})`;
+}
+
 // ---- WME-pattern search ----
 
 /**
