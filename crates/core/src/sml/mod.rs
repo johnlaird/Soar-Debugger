@@ -307,8 +307,14 @@ impl Inner {
             "register_for_event",
             false,
             &[("eventid", "xml-trace-output"), ("agent", agent)],
-        )
-        .map(|_| ())
+        )?;
+        // Commands of other programs; the debugger can do without them.
+        let _ = self.call(
+            "register_for_event",
+            false,
+            &[("eventid", "echo"), ("agent", agent)],
+        );
+        Ok(())
     }
 
     /// Asks the agent whether it has the `snapshot` command (Soar-Rust
@@ -574,6 +580,11 @@ fn handle_event(inner: &Arc<Inner>, el: &Element) {
                 }
             }
         }
+        // The debugger's own commands are not echoed.
+        "echo" if command.arg("self") != Some("true") => {
+            let command = command.arg("message").unwrap_or("").to_owned();
+            inner.emit(KernelEvent::CommandFromOther { agent, command });
+        }
         "system-start" => inner.emit(KernelEvent::RunStarted),
         "system-stop" => inner.emit(KernelEvent::RunStopped),
         "after-agent-created" => {
@@ -752,6 +763,22 @@ impl KernelAdapter for SmlAdapter {
             .split_whitespace()
             .filter_map(|w| w.parse().ok())
             .collect())
+    }
+
+    fn clients(&self) -> Vec<String> {
+        let Ok(reply) = self.inner.call("get_connections", false, &[]) else {
+            return Vec::new();
+        };
+        reply
+            .child("result")
+            .map(|r| {
+                r.children
+                    .iter()
+                    .filter(|c| c.name == "connection")
+                    .filter_map(|c| c.attr("name").map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn disconnect(&self) {

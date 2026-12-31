@@ -122,6 +122,12 @@ pub enum KernelEvent {
     RunStopped,
     AgentCreated(String),
     AgentDestroyed(String),
+    /// Another program attached to the kernel is about to run a command in
+    /// an agent, and asked that the others be told (Visual Soar does).
+    CommandFromOther {
+        agent: String,
+        command: String,
+    },
     /// The connection closed or the kernel shut down.
     Disconnected(String),
     /// Something the user should know that is not trace, such as a message
@@ -202,6 +208,12 @@ pub trait KernelAdapter: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The names that the programs attached to the kernel go by, this
+    /// debugger's included.
+    fn clients(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Closes the connection. Later calls fail with `Disconnected`.
     fn disconnect(&self);
 }
@@ -229,6 +241,8 @@ struct FakeState {
     connected: bool,
     /// Every command executed, with its agent, for tests.
     log: Vec<(String, String)>,
+    /// The other programs attached to it.
+    clients: Vec<String>,
 }
 
 impl Default for FakeKernel {
@@ -246,6 +260,11 @@ impl FakeKernel {
         Self::with_delay(Duration::from_millis(5))
     }
 
+    /// Has another program attached to the kernel, by the name it goes by.
+    pub fn add_client(&self, name: &str) {
+        self.state.lock().unwrap().clients.push(name.to_owned());
+    }
+
     pub fn with_delay(forever_delay: Duration) -> Self {
         Self {
             state: Mutex::new(FakeState {
@@ -255,6 +274,7 @@ impl FakeKernel {
                 running: false,
                 connected: true,
                 log: Vec::new(),
+                clients: Vec::new(),
             }),
             stop_requested: AtomicBool::new(false),
             listener: Mutex::new(None),
@@ -487,6 +507,10 @@ fn fake_wm(decision: u64) -> String {
 }
 
 impl KernelAdapter for FakeKernel {
+    fn clients(&self) -> Vec<String> {
+        self.state.lock().unwrap().clients.clone()
+    }
+
     fn kernel_info(&self) -> KernelInfo {
         KernelInfo {
             name: "Fake kernel".to_owned(),

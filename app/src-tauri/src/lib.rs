@@ -4,18 +4,12 @@
 //! (trace growth, `stopped`, `terminated`) arrive as `dap-event` window
 //! events.
 
-use std::sync::Mutex;
-
 use soar_debugger_core::protocol::Message;
 use soar_debugger_core::session::Session;
 use soar_debugger_core::startup::StartupOptions;
-use soar_debugger_core::tool_link::Listener;
 use tauri::{Emitter, Manager};
 
 struct Core(Session);
-
-/// Keeps the debugger reachable from Visual Soar while the window is open.
-struct EditorLink(Mutex<Option<Listener>>);
 
 /// Handles one protocol message from the UI and returns the replies.
 ///
@@ -68,7 +62,7 @@ fn startup_options() -> StartupOptions {
     StartupOptions::parse(std::env::args().skip(1))
 }
 
-/// Shows the debugger's window over the program that asked for it.
+/// Shows the debugger's window over Visual Soar, which asked for matches.
 fn bring_to_front(app: &tauri::AppHandle) {
     for window in app.webview_windows().values() {
         let _ = window.unminimize();
@@ -84,18 +78,12 @@ pub fn run() {
             let handle = app.handle().clone();
             let session = Session::new(std::sync::Arc::new(move |event: Message| {
                 let shows_rule = matches!(&event, Message::Event(e)
-                    if e.event == "soar/ruleFromEditor" && e.body["action"] == "matches");
+                    if e.event == "soar/fromVisualSoar" && e.body["action"] == "matches");
                 let _ = handle.emit("dap-event", event);
                 if shows_rule {
                     bring_to_front(&handle);
                 }
             }));
-            // The debugger works without the link, so a failure is only reported.
-            let link = session
-                .listen_for_editors()
-                .inspect_err(|e| eprintln!("Visual Soar will not find the debugger: {e}"))
-                .ok();
-            app.manage(EditorLink(Mutex::new(link)));
             app.manage(Core(session));
             Ok(())
         })
@@ -107,7 +95,6 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
-                window.state::<EditorLink>().0.lock().unwrap().take();
                 // Detach, and stop a kernel the debugger launched.
                 let session = window.state::<Core>().0.clone();
                 let _ = session.handle(Message::Request(soar_debugger_core::protocol::Request {

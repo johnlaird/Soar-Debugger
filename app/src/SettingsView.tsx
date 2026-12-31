@@ -184,9 +184,9 @@ function Programs() {
         />
       </label>
       <p className="hint">
-        Started by the Visual Soar button in the Rules layout when no running Visual Soar has the rule's project open:
-        its launcher (VisualSoar.bat or VisualSoar.sh), its .jar, or a command with {"{project}"}, {"{file}"} and{" "}
-        {"{line}"}. Empty: a running Visual Soar is used, or else the system editor.
+        Started on the rule's project by the Visual Soar button in the Rules layout: its launcher (VisualSoar.bat or
+        VisualSoar.sh), its .jar, or a command with {"{project}"}, {"{file}"} and {"{line}"}. Empty: the file opens in
+        the system editor. To send rules from Visual Soar to the agent, choose Connect in its Soar Runtime menu.
       </p>
       <label className="program">
         Soar (CSoar)

@@ -292,8 +292,8 @@ export function App({ transport }: { transport: Transport }) {
             setLost(lastOutput.current.replace(/^Kernel disconnected: /, "") || "the kernel closed the connection");
           }
           break;
-        case "soar/ruleFromEditor": {
-          // Visual Soar loaded a rule in the agent shown, or asks for its matches.
+        case "soar/fromVisualSoar": {
+          // Visual Soar sent the agent a command: a rule, `matches` or another.
           const threadId = body.threadId as number;
           setNotice(String(body.message));
           bump(threadId);

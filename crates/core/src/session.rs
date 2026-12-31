@@ -31,8 +31,8 @@
 //!
 //! Rules (stage 3): `soar/rules`, `soar/rule`, `soar/whyNot`,
 //! `soar/ruleEdit`, `soar/ruleBreak` and `soar/openInEditor`; see
-//! [`rule_requests`]. Requests from Visual Soar arrive as
-//! `soar/ruleFromEditor` events; see [`editor_requests`].
+//! [`rule_requests`]. What Visual Soar does to the agent arrives as
+//! `soar/fromVisualSoar` events; see [`editor_requests`].
 //!
 //! Time (stage 4): `soar/history`, `soar/setRecording`, `soar/setFast`,
 //! `soar/setBreakpoints`, `soar/breakpoints` and `soar/rerunTo`, and a
@@ -282,8 +282,7 @@ struct State {
     not_recording: bool,
     /// Where history files go; empty for the default.
     history_dir: PathBuf,
-    /// Where Soar tools find each other; `None` for the usual folder.
-    link_dir: Option<PathBuf>,
+    editors: editor_requests::Editors,
     breakpoints: Breakpoints,
     /// Hits since the run started, and whether a stop was asked for.
     hits: Vec<Hit>,
@@ -1108,29 +1107,8 @@ impl Session {
         if touches_trace {
             let _ = self.shared.read_trace_settings(agent);
         }
-        if first == "source"
-            && let Ok(out) = &result
-            && !out.is_error
-            && let Some(file) = sourced_file(command)
-        {
-            let first_project = {
-                let mut state = self.shared.state.lock().unwrap();
-                state.sourced.retain(|f| *f != file);
-                state.sourced.push(file.clone());
-                state.datamap.is_none()
-            };
-            let sourced = crate::rules::rules_in_sources(std::slice::from_ref(&file));
-            self.shared
-                .state
-                .lock()
-                .unwrap()
-                .thread_by_name(agent)
-                .entered
-                .retain(|rule, _| !sourced.contains_key(rule));
-            if first_project {
-                // The datamap of the Visual Soar project the file is in.
-                self.auto_load_datamap(&file);
-            }
+        if first == "source" && result.as_ref().is_ok_and(|out| !out.is_error) {
+            self.note_sourced(agent, command);
         }
         if let Ok(out) = &result
             && !rule_requests::refused(out)
@@ -1140,33 +1118,8 @@ impl Session {
             let entered = &mut state.thread_by_name(agent).entered;
             entered.insert(rule, command.trim().to_owned());
         }
-        if history::resets_agent(command) {
-            {
-                let mut state = self.shared.state.lock().unwrap();
-                let dir = state.history_dir();
-                state.breakpoints.reset();
-                let thread = state.thread_by_name(agent);
-                thread.history = History::new(&dir, agent);
-                thread.snapshot = None;
-                thread.previous = None;
-                thread.rl_series.clear();
-                thread.perf_series.clear();
-                thread.token_series.clear();
-                thread.last_run = None;
-                if let Some(check) = thread.datamap.as_mut() {
-                    check.needs_seed = true;
-                }
-            }
-            if recording || self.shared.state.lock().unwrap().datamap.is_some() {
-                let _ = self.shared.refresh_state(agent);
-            }
-        } else if !is_run && !history::is_read_only(command) {
-            self.shared
-                .state
-                .lock()
-                .unwrap()
-                .thread_by_name(agent)
-                .wm_dirty = true;
+        if !is_run {
+            self.note_changes(agent, command);
         }
         if is_run && let Ok(out) = &result {
             let text = out.text.trim();
@@ -1211,6 +1164,67 @@ impl Session {
             }
         }
         result
+    }
+
+    /// Remembers a file an agent has sourced: its rules now are as the file
+    /// has them, and its Visual Soar project may have a datamap.
+    fn note_sourced(&self, agent: &str, command: &str) {
+        let Some(file) = sourced_file(command) else {
+            return;
+        };
+        let first_project = {
+            let mut state = self.shared.state.lock().unwrap();
+            state.sourced.retain(|f| *f != file);
+            state.sourced.push(file.clone());
+            state.datamap.is_none()
+        };
+        let sourced = crate::rules::rules_in_sources(std::slice::from_ref(&file));
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .thread_by_name(agent)
+            .entered
+            .retain(|rule, _| !sourced.contains_key(rule));
+        if first_project {
+            // The datamap of the Visual Soar project the file is in.
+            self.auto_load_datamap(&file);
+        }
+    }
+
+    /// Starts afresh after a command that reset the agent (`init-soar`), and
+    /// marks working memory to be read again after any other that may have
+    /// changed it.
+    fn note_changes(&self, agent: &str, command: &str) {
+        if history::resets_agent(command) {
+            let refresh = {
+                let mut state = self.shared.state.lock().unwrap();
+                let dir = state.history_dir();
+                state.breakpoints.reset();
+                let thread = state.thread_by_name(agent);
+                thread.history = History::new(&dir, agent);
+                thread.snapshot = None;
+                thread.previous = None;
+                thread.rl_series.clear();
+                thread.perf_series.clear();
+                thread.token_series.clear();
+                thread.last_run = None;
+                if let Some(check) = thread.datamap.as_mut() {
+                    check.needs_seed = true;
+                }
+                state.recording() || state.datamap.is_some()
+            };
+            if refresh {
+                let _ = self.shared.refresh_state(agent);
+            }
+        } else if !history::is_read_only(command) {
+            self.shared
+                .state
+                .lock()
+                .unwrap()
+                .thread_by_name(agent)
+                .wm_dirty = true;
+        }
     }
 
     /// Answers at once and runs the kernel on another thread.
@@ -1483,6 +1497,14 @@ impl Shared {
                 if let Some(id) = id {
                     shared.send_event("thread", json!({ "reason": "exited", "threadId": id }));
                 }
+            }
+            KernelEvent::CommandFromOther { agent, command } => {
+                // This asks the kernel things, which the adapter's thread
+                // must not do.
+                let session = Session {
+                    shared: shared.clone(),
+                };
+                std::thread::spawn(move || session.command_from_other(&agent, &command));
             }
             KernelEvent::Disconnected(reason) => {
                 let (adapter, launched) = {
