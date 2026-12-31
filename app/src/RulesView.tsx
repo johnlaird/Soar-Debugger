@@ -322,9 +322,11 @@ function RuleBody({
 
   const openEditor = () => {
     const visualSoar = localStorage.getItem(VISUAL_SOAR_KEY) ?? "";
-    if (visualSoar) onError("Opening the rule in Visual Soar…");
+    // For Visual Soar's Find in Project: it cannot be sent to a rule.
+    // Copied before asking, since the browser allows it only during the click.
+    void navigator.clipboard?.writeText(detail.name).catch(() => {});
     client
-      .request<{ opened: string; atLine: boolean; file: string; line: number }>("soar/openInEditor", {
+      .request<{ opened: string; atLine: boolean; project: string | null; file: string; line: number }>("soar/openInEditor", {
         threadId,
         name: detail.name,
         file: detail.file ?? undefined,
@@ -333,12 +335,15 @@ function RuleBody({
       })
       .then((r) => {
         const where = `${basename(r.file)}:${r.line}`;
+        const find = `The rule's name is copied: paste it in Visual Soar's Search > Find in Project (Ctrl+Shift+F). It is at ${where}.`;
         onError(
           r.atLine
             ? `Opened ${detail.name} in Visual Soar (${where}).`
-            : r.opened === "visualSoar"
-              ? `Started Visual Soar, but it did not answer, so it may be a version that cannot be sent to a rule. The rule is at ${where}.`
-              : `Opened ${basename(r.file)} (rule at line ${r.line}). To open rules in Visual Soar, start it or set its program in Settings.`,
+            : r.opened === "alreadyOpen"
+              ? `Visual Soar seems to be open already. ${find} If it is not open, press Visual Soar again.`
+              : r.opened === "visualSoar"
+                ? `Starting Visual Soar${r.project ? ` on ${basename(r.project)}` : ""}. ${find}`
+                : `Opened ${basename(r.file)} (rule at line ${r.line}). To open Visual Soar instead, set its program in Settings.`,
         );
       })
       .catch((e: unknown) => onError(String(e)));
@@ -375,7 +380,7 @@ function RuleBody({
         <button type="button" disabled={editing !== null} onClick={() => setEditing(inAgent)}>
           Edit
         </button>
-        <button type="button" disabled={!detail.file} onClick={openEditor} title="Open the rule in Visual Soar">
+        <button type="button" disabled={!detail.file} onClick={openEditor} title="Open the rule's project in Visual Soar and copy the rule's name, to find it there">
           Visual Soar
         </button>
         <button

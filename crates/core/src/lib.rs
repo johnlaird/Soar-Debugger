@@ -29,7 +29,6 @@
 //!   run by replaying what the debugger did to it.
 //! - [`startup`]: the command-line options, including the ones
 //!   `Agent::SpawnDebugger` passes to the Soar Java Debugger.
-//! - [`tool_link`]: how the debugger and Visual Soar reach each other.
 
 pub mod adapter;
 pub mod breakpoints;
@@ -46,7 +45,6 @@ pub mod session;
 pub mod sml;
 pub mod startup;
 pub mod state;
-pub mod tool_link;
 pub mod trace;
 
 /// Version of the core, as reported to clients in `initialize`.
