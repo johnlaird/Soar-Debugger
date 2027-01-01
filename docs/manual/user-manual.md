@@ -125,7 +125,7 @@ Everything is linked by one selection: clicking an identifier in the trace, the 
 | **Run for** N **decisions** | Runs N decisions (type N in the box). |
 | **Fast Execution** | A switch, green while on. It turns off everything that slows a run: the trace, the decision timeline and its recording, breakpoints, per-stop memory sampling and token counts. Runs then go about as fast as Soar does without the debugger. See below. |
 | **Watch N** | Shows Soar's watch level and sets it (0 to 5); it decides how much of the trace is shown. It reads **Watch: custom** when the agent's settings are no plain level. The Settings layout sets each part separately (section 6). |
-| **◀◀ Back**, **◀ Step back** | In the decision timeline's header, after the phases. Soar-Rust started from the connect panel only; see section 10. |
+| **◀◀ Back**, **◀ Step back** | In the decision timeline's header, after the phases. Soar-Rust only; see section 10. |
 
 You can also type any Soar command at the prompt, such as `run 10` or `run -p 1`.
 
@@ -180,7 +180,7 @@ Selecting an identifier anywhere brings the Working memory tab forward, and the 
 The **Rules** layout answers "why didn't this rule fire?".
 
 - **Rule browser:** every rule, grouped by the file it came from, filterable by name and type (propose, apply, elaborate, chunk, justification), with firing counts. **never fired** shows only the rules that have not fired. A long name keeps its last part in view and gives way at its beginning, since Soar rule names differ at the end; hover for the whole name.
-  CSoar reports each rule's file itself. Soar-Rust cannot yet, so the debugger finds the file by reading the files it sourced (the agent file and every file that sources, following `pushd`, `popd` and `cd`). A rule loaded some other way, such as by a `source` the environment ran, shows no file.
+  CSoar and Soar-Rust 0.1.0 or later report each rule's file themselves. With an older Soar-Rust, the debugger finds the file by reading the files it sourced (the agent file and every file that sources, following `pushd`, `popd` and `cd`). There, a rule loaded some other way, such as by a `source` the environment ran, shows no file.
 - **Rule view:** the rule's text beside its match counts per condition. The first condition that fails is marked, with the working-memory elements that come closest to matching it.
 - **Instantiations:** for a rule that matches, each match with its variable bindings.
 - **Firing history:** the decisions where the rule fired, linked to the trace and the timeline. It is drawn from the recorded history (section 9), so it does not depend on the watch level; firings during Fast Execution or with recording off are not in it, and the panel says when that is so.
@@ -242,7 +242,7 @@ The **Memories & statistics** layout has a tab for each memory the kernel has; t
 - **Semantic memory:** the long-term identifiers as a tree.
 - **Episodic memory:** stored episodes, and their working memory.
 - **Reinforcement learning:** RL rules and their values, with a chart of how the values change over decisions. The values are sampled each time the agent stops, from when you first open this layout in a session.
-- **Chunking:** learned chunks and their explanations. Explanations exist only for chunks learned after **Record explanations of new chunks** is on (Soar's `explain all on`), so turn it on before running. Soar-Rust cannot explain chunks yet; there the tab says so and shows each chunk's rule.
+- **Chunking:** learned chunks and their explanations. Explanations exist only for chunks learned after **Record explanations of new chunks** is on (Soar's `explain all on`), so turn it on before running. This needs CSoar or Soar-Rust 0.1.0 or later; with an older Soar-Rust the tab says so and shows each chunk's rule.
 - **Statistics:** decision and firing counts, time per phase, firings per rule (click a rule to open it), and two graphs:
   - **Msec per decision:** the kernel's CPU time per decision, measured between stops (each stop is a point; step or run in smaller pieces for more points).
   - **Rule firings and tokens:** rule firings per decision (every decision when the history is recorded, otherwise between stops), against the rete's tokens on their own scale.

@@ -2745,7 +2745,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "soar-core"
 version = "0.1.0"
-source = "git+https://github.com/Center-for-Integrated-Cognition/Soar-Rust?rev=62d9da6#62d9da6adb65efc80fe900a9f8d9256a7e795d4c"
+source = "git+https://github.com/Center-for-Integrated-Cognition/Soar-Rust?rev=5db34ed#5db34ed281cd16dcefbb36f81ecfe9ea838a7f28"
 dependencies = [
  "smallvec",
 ]

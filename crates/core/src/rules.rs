@@ -5,7 +5,7 @@
 //! Like the state views, everything is read through ordinary commands
 //! (`print --filename --name`, `matches --wmes`, `firing-counts`, `print`),
 //! so it works with any kernel adapter. The parsers take the text that
-//! Soar 9.6 prints. Soar-Rust has no `print --filename`; for
+//! Soar 9.6 prints. Soar-Rust before 0.1.0 has no `print --filename`; for
 //! it a rule's file is found by reading the files the debugger
 //! sourced ([`rules_in_sources`]).
 
@@ -44,7 +44,8 @@ pub struct RuleInfo {
 }
 
 /// Reads `path: name` lines from `print --filename --name`. A rule typed at
-/// the prompt has the file `_unknown_`, read as none.
+/// the prompt has the file `_unknown_`, read as none. An RL rule's line goes
+/// on with its update count and value, which are dropped.
 pub fn parse_rule_list(text: &str) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -55,6 +56,14 @@ pub fn parse_rule_list(text: &str) -> Vec<(String, Option<String>)> {
         let (file, name) = match line.rsplit_once(": ") {
             Some((file, name)) => (Some(file.trim()), name.trim()),
             None => (None, line),
+        };
+        let name = match name.split_whitespace().collect::<Vec<_>>()[..] {
+            [rl, updates, value]
+                if updates.parse::<f64>().is_ok() && value.parse::<f64>().is_ok() =>
+            {
+                rl
+            }
+            _ => name,
         };
         if name.is_empty() || name.contains(char::is_whitespace) {
             continue;
@@ -75,7 +84,7 @@ pub fn parse_rule_names(text: &str) -> Vec<String> {
 }
 
 /// Whether a kernel's error says its `print` has no `--filename` option
-/// (Soar-Rust: "print option 'filename' is not yet
+/// (Soar-Rust before 0.1.0: "print option 'filename' is not yet
 /// implemented").
 pub fn lacks_filename_option(error: &str) -> bool {
     error.contains("filename") && error.contains("not yet implemented")
@@ -1007,13 +1016,17 @@ mod tests {
 
     #[test]
     fn lists_rules_with_files_and_roles() {
-        let list = parse_rule_list("/a/b.soar: wj*propose*fill \n_unknown_: typed*rule \nbare \n");
+        let list = parse_rule_list(
+            "/a/b.soar: wj*propose*fill \n_unknown_: typed*rule \nbare \n/a/b.soar: rl*left  2.000000 1.104894\nnot a rule\n",
+        );
         assert_eq!(
             list[0],
             ("wj*propose*fill".into(), Some("/a/b.soar".into()))
         );
         assert_eq!(list[1], ("typed*rule".into(), None));
         assert_eq!(list[2], ("bare".into(), None));
+        assert_eq!(list[3], ("rl*left".into(), Some("/a/b.soar".into())));
+        assert_eq!(list.len(), 4);
         assert_eq!(role_of("wj*apply*pour*empty", "user"), "apply");
         assert_eq!(role_of("chunk-1*d3", "chunk"), "chunk");
         assert_eq!(role_of("top-goal*halt", "default"), "other");

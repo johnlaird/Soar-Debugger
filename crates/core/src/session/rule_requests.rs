@@ -121,7 +121,7 @@ impl Session {
     }
 
     /// `print --filename <rest>`, or `print <rest>` on a kernel whose `print`
-    /// has no `--filename` (Soar-Rust). The flag says
+    /// has no `--filename` (Soar-Rust before 0.1.0). The flag says
     /// whether the kernel named files. (Such kernels answer with a
     /// warning, which is not an error, so the text is checked too.)
     pub(super) fn print_with_files(

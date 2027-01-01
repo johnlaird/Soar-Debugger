@@ -45,9 +45,9 @@ Download it from the [Soar Debugger releases page](https://github.com/johnlaird/
 
 The [user manual](https://github.com/johnlaird/Soar-Debugger/blob/main/docs/manual/user-manual.md) is in the repository and attached to the release as a PDF.
 
-### Soar-Rust 0.0.8
+### Soar-Rust 0.1.0
 
-Soar-Rust builds are on the [Soar-Rust releases page](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/releases/latest) and in the `releases/` folder of the [Soar-Rust repository](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/tree/main/releases): `soar-rust-0.0.8-windows-x86_64.zip` and `soar-rust-0.0.8-linux-x86_64.tar.gz` (glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9 or newer). There is no macOS build yet. Each unpacks to a `SoarRust` folder:
+Soar-Rust builds are on the [Soar-Rust releases page](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/releases/latest) and in the `releases/` folder of the [Soar-Rust repository](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/tree/main/releases): `soar-rust-0.1.0-windows-x86_64.zip` and `soar-rust-0.1.0-linux-x86_64.tar.gz` (glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9 or newer). There is no macOS build yet. Each unpacks to a `SoarRust` folder:
 
 | File | What it is |
 | --- | --- |
@@ -56,7 +56,7 @@ Soar-Rust builds are on the [Soar-Rust releases page](https://github.com/Center-
 | `python/` | An in-process Python module with the names of Soar's Python SML interface (setup C) |
 | `README.txt` | How Soar-Rust connects to other programs and how it differs from 9.6.6. Read it. |
 
-Unpack it in a folder whose name mentions Soar (for example `Documents\Soar\soar-rust-0.0.8-windows-x86_64`), or set the environment variable `SOAR_RUST_HOME` to the `SoarRust` folder. Then the debugger's **Start Soar-Rust** button finds it, and picks the newest version when there are several. Windows may warn the first time `soar-sml.exe` runs, because it is not code-signed.
+Unpack it in a folder whose name mentions Soar (for example `Documents\Soar\soar-rust-0.1.0-windows-x86_64`), or set the environment variable `SOAR_RUST_HOME` to the `SoarRust` folder. Then the debugger's **Start Soar-Rust** button finds it, and picks the newest version when there are several. Windows may warn the first time `soar-sml.exe` runs, because it is not code-signed.
 
 There is no libSoar shared library and no Java, C++ or C# client library in Soar-Rust. Applications in those languages keep the SML client library of their Soar 9.6 installation (`sml.jar`, ClientSML) and use it to talk to `soar-sml` over a socket (setup B).
 
@@ -132,7 +132,7 @@ Soar-Rust's README reports that the protocol is tested with the Java debugger an
 
 ### 4.3 Attach the debugger
 
-Attach to `127.0.0.1` and port 12121, as in setup A. You can attach before or after your application connects; agents created later appear as tabs. The status bar shows the kernel's version, for example *Soar-Rust 0.0.8*, and **Step back** and **Back** appear beside the decision timeline.
+Attach to `127.0.0.1` and port 12121, as in setup A. You can attach before or after your application connects; agents created later appear as tabs. The status bar shows the kernel's version, for example *Soar-Rust 0.1.0*, and **Step back** and **Back** appear beside the decision timeline.
 
 To debug an agent without its application (for example, to look at its rules or run it on fixed input), the debugger's **Start Soar-Rust** button starts the newest installed `soar-sml` itself, sources the agent file you choose, and supports checkpoints too. An application can't connect to that kernel, because the debugger picks a free port of its own.
 
@@ -186,13 +186,13 @@ So stepping back is most useful for looking at the agent's own reasoning (why it
 
 ## 8. Differences between Soar-Rust and Soar 9.6 that matter to applications
 
-Soar-Rust 0.0.8 is a preview, not an official Soar release. On everything compared (Soar's test suite, SoarSuite's agents, task families with and without learning, and a pysoarlib THOR-style program) it makes the same decisions and firings as Soar 9.6.6. What can matter to an application:
+Soar-Rust 0.1.0 is a preview, not an official Soar release. On everything compared (Soar's test suite, SoarSuite's agents, task families with and without learning, and a pysoarlib THOR-style program) it makes the same decisions and firings as Soar 9.6.6. What can matter to an application:
 
 - **Databases.** smem and epmem in memory behave as in 9.6.6. With `database file`, Soar-Rust uses its own file format: it can't open Soar 9.6 `.sqlite` databases, and Soar can't open its files. Move semantic knowledge as text (`smem --add` in a `.soar` file, or `smem --export`).
-- **Four settings default differently:** `chunk merge-justifications on`, `multi-attributes --whole-file on`, and, since 0.0.8, `rete value-joins on` and `levels fast on`. With `rete value-joins` on, rules that fire in the same wave can fire in a different order from 9.6.6, so a random choice among tied operators can come out differently. Turn the first three off if you need output identical to 9.6.6.
+- **Some settings default differently.** Since 0.1.0, agents that learn with RL use eligibility traces (`rl --set eligibility-trace-decay-rate 0.8`; 0 in Soar), so they learn other values, and chunks over semantic memory keep their links to it and test which memory a cue named (`chunk add-ltm-links on`, `chunk smem-cue-tests on`). `chunk merge-justifications on`, `multi-attributes --whole-file on`, `rete value-joins on` and `levels fast on` are as in 0.0.8. With `rete value-joins` on, rules that fire in the same wave can fire in a different order from 9.6.6, so a random choice among tied operators can come out differently. Section 3 of the Soar-Rust manual lists the commands that restore 9.6.6's behaviour.
 - **Version text.** `version` and `stats` name Soar-Rust, not Soar 9.6.6. The SML protocol version it reports is 9.6.50.
-- **Speed.** Kernel time is usually about 0.7 to 0.8 of 9.6.6's with the default settings; loading large rule sets is about 1.8 times slower. Over a socket (setup B), each SML call costs a round trip, as with any remote kernel.
-- **Chunk explanations** (`explain`) are not available in Soar-Rust yet, so the debugger's chunk explanation view is empty.
+- **Speed.** Kernel time is usually about 0.7 to 0.8 of 9.6.6's with the default settings; loading large rule sets takes about as long as in 9.6.6. Over a socket (setup B), each SML call costs a round trip, as with any remote kernel.
+- **Chunk explanations** (`explain`) work since Soar-Rust 0.1.0. With an older one, the debugger's chunk explanation view shows only the chunk's rule.
 - **Platforms.** Windows x86-64 and Linux x86-64 only.
 - **Several agents** in one `soar-sml` share one random-number generator, as in 9.6.6; a plain `run` runs every agent, using 9.6.6's run scheduler.
 
