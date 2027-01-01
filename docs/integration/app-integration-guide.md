@@ -47,7 +47,7 @@ The [user manual](https://github.com/johnlaird/Soar-Debugger/blob/main/docs/manu
 
 ### Soar-Rust 0.1.0
 
-Soar-Rust builds are on the [Soar-Rust releases page](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/releases/latest) and in the `releases/` folder of the [Soar-Rust repository](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/tree/main/releases): `soar-rust-0.1.0-windows-x86_64.zip` and `soar-rust-0.1.0-linux-x86_64.tar.gz` (glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9 or newer). There is no macOS build yet. Each unpacks to a `SoarRust` folder:
+Soar-Rust builds are in the `releases/` folder of the [Soar-Rust repository](https://github.com/Center-for-Integrated-Cognition/Soar-Rust/tree/main/releases): `soar-rust-0.1.0-windows-x86_64.zip` and `soar-rust-0.1.0-linux-x86_64.tar.gz` (glibc 2.34 or later: Ubuntu 22.04, Debian 12, RHEL 9 or newer). There is no macOS build yet. Each unpacks to a `SoarRust` folder:
 
 | File | What it is |
 | --- | --- |
