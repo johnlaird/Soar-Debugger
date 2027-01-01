@@ -10,6 +10,7 @@ import type {
   ViewSpec,
   WatchSettings,
 } from "./protocol";
+import { copyText } from "./clipboard";
 import { tokenize } from "./soarText";
 
 /** The height of one trace line, which follows the chosen font size. */
@@ -368,6 +369,27 @@ export function TraceView({
     }
   };
 
+  // The same text as Export, but on the clipboard.
+  const copyTrace = async () => {
+    // An empty list of kinds would mean every kind.
+    if (nothingShown || total === 0) {
+      onNotice("The trace shows no lines to copy.");
+      return;
+    }
+    try {
+      const reply = client.request<{ text: string; lines: number }>("soar/traceExport", {
+        threadId,
+        view,
+        returnText: true,
+      });
+      await copyText(reply.then((r) => r.text));
+      const { lines } = await reply;
+      onNotice(`Copied ${lines.toLocaleString()} line${lines === 1 ? "" : "s"} of the trace`);
+    } catch (e) {
+      onNotice(`Could not copy the trace: ${String(e)}`);
+    }
+  };
+
   const exportTrace = async () => {
     try {
       const r = await client.request<{ path: string; lines: number }>("soar/traceExport", {
@@ -456,6 +478,9 @@ export function TraceView({
           )}
         </form>
         <span className="group end">
+          <button type="button" onClick={() => void copyTrace()} title="Copy the visible trace to the clipboard, folds as shown">
+            Copy
+          </button>
           <button type="button" onClick={() => void exportTrace()} title="Write the visible trace to a text file">
             Export
           </button>

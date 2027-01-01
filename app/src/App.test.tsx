@@ -165,6 +165,8 @@ function fakeCore(): FakeCore {
             }),
           ];
         }
+        case "soar/traceExport":
+          return [ok({ text: records.map((r) => `${r.text}\n`).join(""), lines: records.length })];
         case "soar/traceSearch": {
           const query = args.query as string;
           const hits = records.filter((r) => r.text.includes(query));
@@ -515,6 +517,31 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByText("fake: print s1")).toBeNull());
     const last = core.requests.filter((r) => r.command === "soar/trace").at(-1);
     expect((last?.arguments as { view: ViewSpec }).view.fold.toggled).toEqual([0]);
+  });
+
+  it("copies the visible trace to the clipboard", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator) as Navigator, { clipboard: { writeText } }));
+    try {
+      const core = await attached();
+      const copy = screen.getByRole("button", { name: "Copy" });
+      fireEvent.click(copy);
+      expect(await screen.findByText("The trace shows no lines to copy.")).toBeTruthy();
+      expect(writeText).not.toHaveBeenCalled();
+      type("print s1");
+      fireEvent.keyDown(prompt(), { key: "Enter" });
+      await screen.findByText("fake: print s1");
+      fireEvent.click(screen.getByLabelText("Fold line"));
+      await waitFor(() => expect(screen.queryByText("fake: print s1")).toBeNull());
+      fireEvent.click(copy);
+      expect(await screen.findByText("Copied 2 lines of the trace")).toBeTruthy();
+      expect(writeText).toHaveBeenCalledWith("print s1\nfake: print s1\n");
+      const sent = core.requests.filter((r) => r.command === "soar/traceExport").at(-1)?.arguments;
+      // The view on screen, folds included, and no file written.
+      expect(sent).toMatchObject({ returnText: true, view: { fold: { toggled: [0] } } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("sets what the trace shows in the Settings layout, through the watch command", async () => {
