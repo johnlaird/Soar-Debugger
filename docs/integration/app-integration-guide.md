@@ -1,6 +1,6 @@
 # Using the Soar Debugger and Soar-Rust with your Soar application
 
-*For developers of Soar applications such as DroneSoar and THOR-Soar. Covers Soar Debugger 0.2.1 and Soar-Rust 0.0.8 (December 2026).*
+*For developers of Soar applications such as DroneSoar and THOR-Soar. Covers Soar Debugger 0.3.0 and Soar-Rust 0.1.0 (January 2027).*
 
 This guide explains how to debug an application's Soar agent with the new Soar Debugger, and how to run the agent on Soar-Rust in place of Soar 9.6 (CSoar). You can do either one alone: the debugger works with CSoar, and Soar-Rust works without the debugger.
 
@@ -31,9 +31,9 @@ In every setup, the debugger and your application are two SML clients of the sam
 
 ## 2. Installing
 
-### The Soar Debugger 0.2.1
+### The Soar Debugger 0.3.0
 
-Download it from the [Soar Debugger releases page](https://github.com/johnlaird/Soar-Debugger/releases/tag/v0.2.1):
+Download it from the [Soar Debugger releases page](https://github.com/johnlaird/Soar-Debugger/releases/tag/v0.3.0):
 
 | System | File |
 | --- | --- |
