@@ -314,7 +314,11 @@ impl Session {
         let more = found.len().saturating_sub(MAX_WHY_NOT);
         let mut candidates = Vec::new();
         for (rule, action, exact) in found.into_iter().take(MAX_WHY_NOT) {
-            let m = parse_matches(&self.checked(&agent, &format!("matches {rule}"))?);
+            // Soar-Rust prints justifications but has no matches for them.
+            let Ok(text) = self.checked(&agent, &format!("matches {rule}")) else {
+                continue;
+            };
+            let m = parse_matches(&text);
             candidates.push(rules::WhyNotCandidate {
                 action: format!("({} ^{} {})", action.id, action.attr, action.value),
                 exact,
