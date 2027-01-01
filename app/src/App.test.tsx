@@ -638,7 +638,7 @@ describe("App", () => {
   it("shows a rule that Visual Soar asks about", async () => {
     const core = await attached();
     const send = (action: string, message: string) =>
-      act(() => core.emit("soar/ruleFromEditor", { threadId: 1, name: "wait*apply", action, message }));
+      act(() => core.emit("soar/fromVisualSoar", { threadId: 1, name: "wait*apply", action, message }));
     // Loading leaves the layout alone.
     send("loaded", "Loaded wait*apply in soar1.");
     expect(await screen.findByText("Loaded wait*apply in soar1.")).toBeTruthy();

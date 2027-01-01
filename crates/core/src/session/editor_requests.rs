@@ -1,181 +1,213 @@
-//! The link with Visual Soar, over [`tool_link`].
+//! Working with Visual Soar, by what every Visual Soar can already do.
 //!
 //! From the debugger: `soar/openInEditor` `{name?, file?, line?,
-//! visualSoar?}` opens a rule in Visual Soar at its line. A running Visual
-//! Soar is asked first; if none has the rule's project, `visualSoar` (the
-//! program chosen in Settings) is started on it. Without a Visual Soar the
-//! file opens in the system editor.
+//! visualSoar?}` starts `visualSoar` (the program chosen in Settings) on the
+//! rule's project. Visual Soar takes only a project, and a running one takes
+//! no requests, so the answer says where the rule is for the user to find.
+//! `opened` in it is `visualSoar` (started), `alreadyOpen` (it seems to be
+//! open; asking again within a minute starts it anyway) or `system` (no
+//! Visual Soar: the file is in the system editor).
 //!
-//! From Visual Soar, about the agent being shown:
-//!
-//! | Request | Does |
-//! | --- | --- |
-//! | `hello` `{file}` | `{agent, hasFile}`: the agent, and whether it has rules of the file |
-//! | `loadRule` `{name, text, file}` | enters the rule, with the text the editor has |
-//! | `showMatches` `{name, file}` | shows the rule and its matches |
-//!
-//! The last two answer with a `message` for the user, and send the client a
-//! `soar/ruleFromEditor` event `{threadId, name, action, message}` with the
-//! action `loaded` or `matches`.
+//! From Visual Soar: its Soar Runtime menu connects it to the kernel on port
+//! 12121, and its rule editor's Runtime menu then sends the agent commands
+//! (`sp`, `matches`, `excise`, `source`). The kernel tells the debugger of
+//! each ([`crate::adapter::KernelEvent::CommandFromOther`]), which follows
+//! along and sends the client a `soar/fromVisualSoar` event `{threadId,
+//! name?, action, message}`. The action is `loaded` (a rule), `matches`
+//! (the rule's matches are to be shown), `changed` (anything else that may
+//! have changed the agent) or `refused`.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Outcome, Session};
+use super::{Outcome, Session, sourced_file};
 use crate::protocol::Request;
-use crate::rules::parse_rule_list;
-use crate::tool_link::{self, Listener, Peer, same_file};
+use crate::rules::rule_name_of;
 
-/// How long Visual Soar may take to start, a slow computer included.
-const EDITOR_START: Duration = Duration::from_secs(30);
+/// The name Visual Soar gives its connection to a kernel.
+const VISUAL_SOAR: &str = "visual-soar";
 
-impl Session {
-    /// Lets Visual Soar find this session. The link lasts as long as the
-    /// listener is kept.
-    pub fn listen_for_editors(&self) -> std::io::Result<Listener> {
-        let session = self.clone();
-        tool_link::listen(&self.link_dir()?, tool_link::DEBUGGER, move |request| {
-            session.editor_request(request)
-        })
-    }
+/// Commands of other programs that the debugger keeps up with. Soar echoes a
+/// command's result just as it echoes the command, so anything else may be
+/// output and is left alone.
+const FOLLOWED: [&str; 20] = [
+    "sp",
+    "gp",
+    "source",
+    "load",
+    "excise",
+    "production",
+    "init-soar",
+    "init",
+    "soar",
+    "add-wme",
+    "remove-wme",
+    "wm",
+    "decide",
+    "srand",
+    "learn",
+    "chunk",
+    "rl",
+    "smem",
+    "epmem",
+    "svs",
+];
 
-    fn link_dir(&self) -> std::io::Result<PathBuf> {
-        let dir = self.shared.state.lock().unwrap().link_dir.clone();
-        dir.or_else(tool_link::default_dir)
-            .ok_or_else(|| std::io::Error::other("there is no home folder"))
-    }
+/// How long "it is open already" stands before it is said again.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
 
-    fn editor_request(&self, request: &Value) -> Outcome {
-        let text = |key: &str| request.get(key).and_then(Value::as_str);
-        let name = || text("name").ok_or("the request names no rule");
-        match text("command").unwrap_or("") {
-            "hello" => {
-                let agent = self.shown_agent();
-                let has_file = match (&agent, text("file")) {
-                    (Some((_, agent)), Some(file)) => self.has_rules_of(agent, Path::new(file)),
-                    _ => false,
-                };
-                Ok(json!({ "agent": agent.map(|a| a.1), "hasFile": has_file }))
-            }
-            "loadRule" => {
-                let rule = text("text").ok_or("the request has no rule")?;
-                self.load_from_editor(name()?, rule, text("file"))
-            }
-            "showMatches" => self.show_from_editor(name()?),
-            other => Err(format!(
-                "The Soar Debugger does not know the request \"{other}\"."
-            )),
-        }
-    }
+/// What the debugger knows of the Visual Soars it started.
+#[derive(Default)]
+pub(super) struct Editors {
+    /// The projects it started one on.
+    started: Vec<PathBuf>,
+    /// The project last said to be open already, and when.
+    told: Option<(PathBuf, Instant)>,
+}
 
-    /// The agent the client shows, or else the first one.
-    fn shown_agent(&self) -> Option<(i64, String)> {
-        let state = self.shared.state.lock().unwrap();
-        state.adapter.as_ref()?;
-        let shown = state
-            .threads
-            .iter()
-            .find(|t| Some(t.id) == state.shown)
-            .or(state.threads.first())?;
-        Some((shown.id, shown.name.clone()))
-    }
-
-    /// The agent shown, if commands can be sent to it now.
-    fn idle_agent(&self) -> Result<(i64, String), String> {
-        let (id, agent) = self.shown_agent().ok_or(
-            "The Soar Debugger has no agent. Start or attach to a kernel there, then try again.",
-        )?;
-        if self.shared.state.lock().unwrap().running {
-            return Err(format!(
-                "{agent} is running. Stop it in the Soar Debugger, then try again."
-            ));
-        }
-        Ok((id, agent))
-    }
-
-    fn has_rules_of(&self, agent: &str, file: &Path) -> bool {
-        let running = {
-            let state = self.shared.state.lock().unwrap();
-            if state
-                .rule_files
-                .values()
-                .any(|f| same_file(Path::new(f), file))
-            {
-                return true;
-            }
-            state.running
-        };
-        if running {
+impl Editors {
+    /// Whether to say that `project` is open already rather than start a
+    /// Visual Soar on it. A launcher ends at once, so the debugger cannot
+    /// see whether the one it started was closed since; hence a second
+    /// request soon after the first is taken as "it is not open".
+    fn seems_open(&mut self, project: &Path, connected: bool) -> bool {
+        let told = self.told.take();
+        let insists = told.is_some_and(|(p, at)| p == project && at.elapsed() < ASK_AGAIN);
+        if insists || !(connected || self.started.iter().any(|p| p == project)) {
             return false;
         }
-        // Many rules share a file.
-        let files: HashSet<String> = match self.print_with_files(agent, "--name --user") {
-            Ok((text, true)) => parse_rule_list(&text)
-                .into_iter()
-                .filter_map(|(_, f)| f)
-                .collect(),
-            _ => self.files_from_sources().into_values().collect(),
-        };
-        files.iter().any(|f| same_file(Path::new(f), file))
+        self.told = Some((project.to_owned(), Instant::now()));
+        true
     }
 
-    fn load_from_editor(&self, name: &str, rule: &str, file: Option<&str>) -> Outcome {
-        let (thread_id, agent) = self.idle_agent()?;
+    fn started(&mut self, project: &Path) {
+        if !self.started.iter().any(|p| p == project) {
+            self.started.push(project.to_owned());
+        }
+    }
+}
+
+impl Session {
+    /// Whether a Visual Soar is connected to the kernel.
+    fn visual_soar_connected(&self) -> bool {
+        self.adapter()
+            .is_ok_and(|a| a.clients().iter().any(|c| c == VISUAL_SOAR))
+    }
+
+    /// Follows a command that another program gave an agent: `command` is
+    /// running, or has just run.
+    pub(super) fn command_from_other(&self, agent: &str, command: &str) {
+        let command = command.trim();
+        let words: Vec<&str> = command.split_whitespace().collect();
+        let matches = matches!(words[..], ["matches", _]);
+        if !matches && !words.first().is_some_and(|w| FOLLOWED.contains(w)) {
+            return;
+        }
+        let id = self.shared.state.lock().unwrap().thread_by_name(agent).id;
+        if !self.visual_soar_connected() {
+            self.follow(agent, command);
+            return;
+        }
+        let running = || {
+            let running = self.shared.state.lock().unwrap().running;
+            running.then(|| format!("{agent} is running. Stop it to see what Visual Soar sent."))
+        };
+        let (name, action, message) = if let Some(name) = rule_name_of(command) {
+            let (action, message) = match running()
+                .map_or_else(|| self.load_from_editor(id, agent, &name, command), Err)
+            {
+                Ok(message) => ("loaded", message),
+                Err(message) => ("refused", message),
+            };
+            (Some(name), action, message)
+        } else if let ["matches", name] = words[..] {
+            let (action, message) = match running().map_or_else(|| self.has_rule(agent, name), Err)
+            {
+                Ok(()) => (
+                    "matches",
+                    format!("Showing the matches of {name} in {agent}, as asked in Visual Soar."),
+                ),
+                Err(message) => ("refused", message),
+            };
+            (Some(name.to_owned()), action, message)
+        } else {
+            self.follow(agent, command);
+            let message = format!("From Visual Soar, in {agent}: {command}");
+            (None, "changed", message)
+        };
+        self.shared.send_event(
+            "soar/fromVisualSoar",
+            json!({ "threadId": id, "name": name, "action": action, "message": message }),
+        );
+    }
+
+    /// Keeps up with a command the debugger did not run.
+    fn follow(&self, agent: &str, command: &str) {
+        let file = command
+            .starts_with("source")
+            .then(|| sourced_file(command))
+            .flatten();
+        if let Some(file) = &file
+            && cfg!(windows)
+            && command.contains('\\')
+        {
+            // Visual Soar quotes the path as Windows writes it, and Soar
+            // drops the backslashes and finds no such file.
+            let path = file.to_string_lossy().replace('\\', "/");
+            let _ = self.run_command(agent, &format!("source {{{path}}}"), true);
+            return;
+        }
+        if let Ok(adapter) = self.adapter() {
+            self.journal(agent, command, &*adapter);
+        }
+        if file.is_some() {
+            self.note_sourced(agent, command);
+        }
+        self.note_changes(agent, command);
+    }
+
+    /// Enters a rule that Visual Soar has just sent once more, which leaves
+    /// the agent as it is and tells whether Soar took the rule; the kernel
+    /// tells only the program that sent it.
+    fn load_from_editor(
+        &self,
+        thread_id: i64,
+        agent: &str,
+        name: &str,
+        rule: &str,
+    ) -> Result<String, String> {
         let request = Request {
             seq: 0,
             command: "soar/ruleEdit".into(),
             arguments: json!({ "threadId": thread_id, "text": rule }),
         };
-        let entered = self.rule_edit(&request)?;
+        let entered = self
+            .rule_edit(&request)
+            .map_err(|e| format!("{agent} did not take {name} from Visual Soar: {e}"))?;
         // Soar ignores a rule that another one says already.
         let output = entered["output"].as_str().unwrap_or("");
         let twin = output
             .split_once(&format!("Ignoring {name} because it is a duplicate of "))
             .and_then(|(_, rest)| rest.split_whitespace().next());
-        if let Some(twin) = twin
-            && twin != name
-        {
-            return Err(format!(
-                "{agent} did not take {name}: it is the same as its rule {twin}."
-            ));
+        match twin {
+            Some(twin) if twin != name => Err(format!(
+                "{agent} did not take {name} from Visual Soar: it is the same as its rule {twin}."
+            )),
+            _ => Ok(format!("Visual Soar loaded {name} in {agent}.")),
         }
-        let message = format!("Loaded {name} in {agent}.");
-        if let Some(file) = file {
-            // Soar knows no file for a rule that was not sourced.
-            self.shared
-                .state
-                .lock()
-                .unwrap()
-                .rule_files
-                .insert(name.to_owned(), file.to_owned());
-        }
-        self.tell_client(thread_id, name, "loaded", &message);
-        Ok(json!({ "message": message }))
     }
 
-    fn show_from_editor(&self, name: &str) -> Outcome {
-        let (thread_id, agent) = self.idle_agent()?;
-        let has_rule = self
-            .print_with_files(&agent, name)
-            .is_ok_and(|(text, _)| text.contains("sp {"));
-        if !has_rule {
-            return Err(format!(
-                "{agent} has no rule {name}. Load it first, then try again."
-            ));
-        }
-        let message = format!("Showing the matches of {name} in {agent}.");
-        self.tell_client(thread_id, name, "matches", &message);
-        Ok(json!({ "message": message }))
-    }
-
-    fn tell_client(&self, thread_id: i64, name: &str, action: &str, message: &str) {
-        self.shared.send_event(
-            "soar/ruleFromEditor",
-            json!({ "threadId": thread_id, "name": name, "action": action, "message": message }),
-        );
+    fn has_rule(&self, agent: &str, name: &str) -> Result<(), String> {
+        self.print_with_files(agent, name)
+            .is_ok_and(|(text, _)| text.contains("sp {"))
+            .then_some(())
+            .ok_or_else(|| {
+                format!(
+                    "{agent} has no rule {name}. Send it from Visual Soar first, then try again."
+                )
+            })
     }
 
     pub(super) fn open_in_editor(&self, req: &Request) -> Outcome {
@@ -196,30 +228,38 @@ impl Session {
                     .map(|s| u64::from(s.start_line))
             })
             .unwrap_or(1);
-        let project = find_visual_soar_project(Path::new(&file))
-            .map(|p| absolute(&p).to_string_lossy().into_owned());
+        let project = find_visual_soar_project(Path::new(&file)).map(|p| absolute(&p));
         let program = args
             .get("visualSoar")
             .and_then(Value::as_str)
             // Windows' "Copy as path" puts quotes around it.
             .map(|p| p.trim().trim_matches('"'))
             .filter(|s| !s.is_empty());
-        let link_dir = self.link_dir().map_err(|e| e.to_string())?;
-        let full_path = absolute(Path::new(&file));
-        let rule = OpenRule {
-            link_dir: &link_dir,
-            file: &full_path.to_string_lossy(),
-            line,
-            name: name.unwrap_or(""),
-            project: project.as_deref(),
-        };
-        let (opened, at_line) = if rule.open_in_running(program.is_some())? {
-            ("visualSoar", true)
+        let at_line = program.is_some_and(|p| p.contains("{line}"));
+        let connected = self.visual_soar_connected();
+        let seems_open = !at_line
+            && project.as_deref().is_some_and(|p| {
+                let mut state = self.shared.state.lock().unwrap();
+                state.editors.seems_open(p, connected)
+            });
+        let opened = if seems_open {
+            "alreadyOpen"
         } else if let Some(program) = program {
-            ("visualSoar", rule.start(program)?)
+            let shown = project.as_ref().map(|p| p.to_string_lossy());
+            let full_path = absolute(Path::new(&file));
+            launch_visual_soar(
+                program,
+                shown.as_deref(),
+                &full_path.to_string_lossy(),
+                line,
+            )?;
+            if let Some(project) = &project {
+                self.shared.state.lock().unwrap().editors.started(project);
+            }
+            "visualSoar"
         } else {
             super::open_with_system(&file)?;
-            ("system", false)
+            "system"
         };
         Ok(json!({
             "opened": opened,
@@ -228,87 +268,6 @@ impl Session {
             "file": file,
             "line": line,
         }))
-    }
-}
-
-/// A rule to open in Visual Soar.
-struct OpenRule<'a> {
-    link_dir: &'a Path,
-    file: &'a str,
-    line: u64,
-    name: &'a str,
-    project: Option<&'a str>,
-}
-
-impl OpenRule<'_> {
-    /// Opens the rule in a Visual Soar that is running: the one that has the
-    /// file in its project, or one with no project open. One with another
-    /// project gets the file by itself, but only if `can_start` is false or
-    /// the file has no project to start another Visual Soar on.
-    fn open_in_running(&self, can_start: bool) -> Result<bool, String> {
-        let mut free = None;
-        let mut other = None;
-        for peer in tool_link::peers(self.link_dir, tool_link::VISUAL_SOAR) {
-            let Ok(hello) = self.hello(&peer) else {
-                continue;
-            };
-            if hello["hasFile"] == true {
-                return self.open_in(&peer);
-            }
-            let slot = if hello["project"].is_null() {
-                &mut free
-            } else {
-                &mut other
-            };
-            slot.get_or_insert(peer);
-        }
-        if can_start && self.project.is_some() {
-            other = None;
-        }
-        match free.or(other) {
-            Some(peer) => self.open_in(&peer),
-            None => Ok(false),
-        }
-    }
-
-    fn hello(&self, peer: &Peer) -> Result<Value, String> {
-        peer.request("hello", json!({ "file": self.file }))
-    }
-
-    fn open_in(&self, peer: &Peer) -> Result<bool, String> {
-        peer.request(
-            "open",
-            json!({
-                "file": self.file,
-                "line": self.line,
-                "rule": self.name,
-                "project": self.project,
-            }),
-        )
-        .map(|_| true)
-        .map_err(|e| format!("Visual Soar could not open the rule: {e}"))
-    }
-
-    /// Starts Visual Soar and opens the rule in it once it answers. Returns
-    /// whether it did; a Visual Soar without the link only opens the project.
-    fn start(&self, program: &str) -> Result<bool, String> {
-        let peers = || tool_link::peers(self.link_dir, tool_link::VISUAL_SOAR);
-        let before: Vec<u32> = peers().iter().map(Peer::pid).collect();
-        launch_visual_soar(program, self.project, self.file, self.line)?;
-        if program.contains("{line}") {
-            return Ok(true);
-        }
-        let deadline = Instant::now() + EDITOR_START;
-        while Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(200));
-            for peer in peers() {
-                // It appears in the link folder once its project is open.
-                if !before.contains(&peer.pid()) && self.hello(&peer).is_ok() {
-                    return self.open_in(&peer);
-                }
-            }
-        }
-        Ok(false)
     }
 }
 
@@ -384,94 +343,91 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::adapter::FakeKernel;
+    use crate::adapter::{FakeKernel, KernelAdapter};
     use crate::protocol::Message;
 
     const RULE: &str = "sp {fake*apply*wait\n  (state <s>)\n-->\n  (<s> ^waited yes)\n}";
 
-    fn session(dir: &Path) -> (Session, Arc<Mutex<Vec<Message>>>) {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
+    /// What Visual Soar sent, as (action, rule, message).
+    type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+    fn session(kernel: Arc<dyn KernelAdapter>) -> (Session, Seen) {
+        let seen = Seen::default();
+        let sink = seen.clone();
         let session = Session::with_adapter(
-            Arc::new(FakeKernel::new()),
-            Arc::new(move |m| sink.lock().unwrap().push(m)),
+            kernel,
+            Arc::new(move |m| {
+                if let Message::Event(e) = m
+                    && e.event == "soar/fromVisualSoar"
+                {
+                    let text = |key: &str| e.body[key].as_str().unwrap_or("").to_owned();
+                    let entry = (text("action"), text("name"), text("message"));
+                    sink.lock().unwrap().push(entry);
+                }
+            }),
         )
         .unwrap();
-        session.shared.state.lock().unwrap().link_dir = Some(dir.to_owned());
-        (session, events)
+        (session, seen)
     }
 
-    fn open_request(file: &Path) -> Request {
-        Request {
+    fn ask(session: &Session, command: &str, arguments: Value) -> Value {
+        let request = Request {
             seq: 1,
-            command: "soar/openInEditor".into(),
-            arguments: json!({ "name": "a*rule", "file": file, "line": 7 }),
-        }
-    }
-
-    /// The `soar/ruleFromEditor` events so far, as (action, rule).
-    fn from_editor(events: &Mutex<Vec<Message>>) -> Vec<(String, String)> {
-        let text = |v: &Value| v.as_str().unwrap().to_owned();
-        events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|m| match m {
-                Message::Event(e) if e.event == "soar/ruleFromEditor" => {
-                    Some((text(&e.body["action"]), text(&e.body["name"])))
-                }
-                _ => None,
-            })
-            .collect()
+            command: command.into(),
+            arguments,
+        };
+        session.rule_request(&request).unwrap().unwrap()
     }
 
     #[test]
-    fn visual_soar_loads_and_shows_rules() {
-        let dir = tool_link::test_dir("from-editor");
+    fn follows_what_visual_soar_sends() {
+        let kernel = Arc::new(FakeKernel::new());
+        kernel.add_client(VISUAL_SOAR);
+        let (session, seen) = session(kernel);
+        let last = || seen.lock().unwrap().last().cloned().unwrap();
+        let dir = std::env::temp_dir().join(format!("from-vs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("wait.soar");
         std::fs::write(&file, format!("# top\n{RULE}\n")).unwrap();
-        let (session, events) = session(&dir);
-        let listener = session.listen_for_editors().unwrap();
-        let debugger = tool_link::peers(&dir, tool_link::DEBUGGER).remove(0);
-
-        let hello = json!({ "file": file });
-        let reply = debugger.request("hello", hello.clone()).unwrap();
-        assert_eq!(reply["agent"], "soar1");
-        assert_eq!(reply["hasFile"], false);
-        let load = json!({ "name": "fake*apply*wait", "text": RULE, "file": file });
-        let reply = debugger.request("loadRule", load.clone()).unwrap();
-        assert_eq!(reply["message"], "Loaded fake*apply*wait in soar1.");
-        // The rule's file is known now, and whether it says something else.
-        let detail = |session: &Session| {
-            let request = Request {
-                seq: 2,
-                command: "soar/rule".into(),
-                arguments: json!({ "name": "fake*apply*wait" }),
-            };
-            session.rule_request(&request).unwrap().unwrap()
+        let entered = |session: &Session| {
+            ask(session, "soar/rule", json!({ "name": "fake*apply*wait" }))["entered"].clone()
         };
-        assert_eq!(detail(&session)["entered"], Value::Null);
-        let edited = RULE.replace("yes", "no");
-        let load_edited = json!({ "name": "fake*apply*wait", "text": edited, "file": file });
-        debugger.request("loadRule", load_edited).unwrap();
-        assert_eq!(detail(&session)["entered"], json!(edited));
-        assert_eq!(detail(&session)["source"], RULE);
-        assert_eq!(debugger.request("hello", hello).unwrap()["hasFile"], true);
 
-        let show = json!({ "name": "fake*apply*wait", "file": file });
-        debugger.request("showMatches", show).unwrap();
-        let missing = debugger.request("showMatches", json!({ "name": "no*such*rule" }));
-        assert!(missing.unwrap_err().contains("has no rule no*such*rule"));
-        let expected =
-            ["loaded", "loaded", "matches"].map(|a| (a.to_owned(), "fake*apply*wait".to_owned()));
-        assert_eq!(from_editor(&events), expected);
+        session.command_from_other("soar1", &format!("source \"{}\"", file.display()));
+        assert_eq!(last().0, "changed");
+        assert_eq!(entered(&session), Value::Null);
+
+        let edited = RULE.replace("yes", "no");
+        session.command_from_other("soar1", &edited);
+        let (action, name, message) = last();
+        assert_eq!((&*action, &*name), ("loaded", "fake*apply*wait"));
+        assert_eq!(message, "Visual Soar loaded fake*apply*wait in soar1.");
+
+        session.command_from_other("soar1", "matches fake*apply*wait");
+        assert_eq!(last().0, "matches");
+        session.command_from_other("soar1", "matches no*such*rule");
+        assert_eq!(last().0, "refused");
+        assert!(last().2.contains("has no rule no*such*rule"));
 
         session.shared.state.lock().unwrap().running = true;
-        let running = debugger.request("loadRule", load).unwrap_err();
-        assert!(running.contains("soar1 is running"), "{running}");
-        drop(listener);
+        session.command_from_other("soar1", RULE);
+        assert_eq!(last().0, "refused");
+        assert!(last().2.contains("soar1 is running"));
+
+        let count = seen.lock().unwrap().len();
+        session.command_from_other("soar1", "print s1");
+        // A result, as Soar echoes it.
+        session.command_from_other("soar1", "#*\nTotal: 5 productions sourced.");
+        assert_eq!(seen.lock().unwrap().len(), count);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn other_programs_do_not_move_the_debugger() {
+        let (session, seen) = session(Arc::new(FakeKernel::new()));
+        session.command_from_other("soar1", "matches fake*apply*wait");
+        session.command_from_other("soar1", "excise fake*apply*wait");
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     /// A real kernel's words for a rule it does not take.
@@ -486,7 +442,7 @@ mod tests {
         };
         session.handle(Message::Request(launch));
         let load = |name: &str, body: &str| {
-            session.load_from_editor(name, &format!("sp {{{name} {body}}}"), None)
+            session.load_from_editor(1, "soar", name, &format!("sp {{{name} {body}}}"))
         };
         let body = "(state <s> ^superstate nil) --> (<s> ^a 1)";
         assert!(load("first", body).is_ok());
@@ -494,50 +450,21 @@ mod tests {
         let twin = load("second", body).unwrap_err();
         assert!(twin.contains("the same as its rule first"), "{twin}");
         assert!(load("third", "(state <s> --> )").is_err());
-        assert!(session.show_from_editor("first").is_ok());
-        assert!(session.show_from_editor("third").is_err());
+        assert!(session.has_rule("soar", "first").is_ok());
+        assert!(session.has_rule("soar", "third").is_err());
     }
 
     #[test]
-    fn opens_a_rule_in_the_visual_soar_that_has_its_file() {
-        let dir = tool_link::test_dir("to-editor");
-        let (session, _) = session(&dir);
-        let file = dir.join("elaborate.soar");
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        // Two of them, in folders of their own since they share a process.
-        let editor = |folder: &str, has_file: bool| {
-            let asked = asked.clone();
-            let folder = dir.join(folder);
-            let listener = tool_link::listen(&folder, tool_link::VISUAL_SOAR, move |r| {
-                if r["command"] == "open" {
-                    asked.lock().unwrap().push((has_file, r.clone()));
-                }
-                Ok(json!({ "project": "/some/project.vsa.json", "hasFile": has_file }))
-            });
-            let name = format!("{}-{}.json", tool_link::VISUAL_SOAR, std::process::id());
-            std::fs::rename(folder.join(name), dir.join(format!("{has_file}.json"))).unwrap();
-            listener.unwrap()
-        };
-        let _with = editor("a", true);
-        let _without = editor("b", false);
-
-        let opened = session.open_in_editor(&open_request(&file)).unwrap();
-        assert_eq!(opened["opened"], "visualSoar");
-        assert_eq!(opened["atLine"], true);
-        {
-            let asked = asked.lock().unwrap();
-            assert_eq!(asked.len(), 1);
-            assert!(asked[0].0);
-            assert_eq!(asked[0].1["line"], 7);
-            assert_eq!(asked[0].1["rule"], "a*rule");
-            assert_eq!(asked[0].1["file"], json!(file));
-        }
-
-        // Only one with another project left: it gets the file anyway.
-        std::fs::remove_file(dir.join("true.json")).unwrap();
-        session.open_in_editor(&open_request(&file)).unwrap();
-        assert!(!asked.lock().unwrap()[1].0);
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn does_not_start_visual_soar_twice_unless_asked_again() {
+        let (a, b) = (Path::new("/a.vsa.json"), Path::new("/b.vsa.json"));
+        let mut editors = Editors::default();
+        assert!(!editors.seems_open(a, false));
+        editors.started(a);
+        assert!(editors.seems_open(a, false));
+        assert!(!editors.seems_open(a, false), "asked again");
+        assert!(editors.seems_open(a, false));
+        assert!(!editors.seems_open(b, false), "another project");
+        assert!(editors.seems_open(b, true), "connected to the kernel");
     }
 
     #[test]

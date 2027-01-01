@@ -7,7 +7,7 @@
 //! | `soar/whyNot` `{threadId, pattern}` | rules whose actions could make a WME like `(J2 ^contents 1)`, with how far each matches |
 //! | `soar/ruleEdit` `{threadId, text, writeToFile}` | enters `sp {...}` in the kernel and, if asked, replaces the rule in its source file |
 //! | `soar/ruleBreak` `{threadId, name, enable}` | stops the run when the rule fires (`production break`) |
-//! | `soar/openInEditor` `{name?, file?, line?, visualSoar?}` | opens the rule in Visual Soar, or its file in the system editor; see [`super::editor_requests`] |
+//! | `soar/openInEditor` `{name?, file?, line?, visualSoar?}` | opens the rule's project in Visual Soar, or its file in the system editor; see [`super::editor_requests`] |
 
 use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;

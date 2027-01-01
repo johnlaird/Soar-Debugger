@@ -3,7 +3,8 @@
 //! Soar 9.6 ships a command-line program, `soar`, that with `-l` creates a
 //! kernel listening for SML connections. The debugger starts it on a free
 //! port and waits until the port accepts connections; then it attaches as it
-//! would to any other kernel. The program exits when its standard input
+//! would to any other kernel. The port is SML's own (12121) when it is free,
+//! since Visual Soar connects to no other. The program exits when its standard input
 //! closes, so the debugger keeps that open for as long as it wants the
 //! kernel. (Its standard output is not used: piped, it is buffered.)
 //!
@@ -15,19 +16,22 @@
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::adapter::AdapterError;
+use crate::sml::DEFAULT_PORT;
 
 /// A kernel process the debugger started. Dropping it stops the process.
 pub struct LaunchedKernel {
     child: Child,
     _stdin: Option<ChildStdin>,
     pub port: u16,
+    _default_port: Option<DefaultPort>,
 }
 
 impl LaunchedKernel {
-    /// Starts `soar -l -p port` (on a free port if none is given) and waits
+    /// Starts `soar -l -p port` (on 12121 or else a free port if none is given) and waits
     /// until the kernel accepts connections. `soar_path` may name the
     /// program itself or a Soar install folder (the program is then looked
     /// for in it, its `bin` and its `out` folder).
@@ -42,8 +46,8 @@ impl LaunchedKernel {
         })
     }
 
-    /// Starts Soar-Rust's `soar-sml` with one agent, `agent`, on a free
-    /// port, and waits until it accepts connections.
+    /// Starts Soar-Rust's `soar-sml` with one agent, `agent`, on 12121
+    /// or else a free port, and waits until it accepts connections.
     pub fn start_soar_sml(program: &Path, agent: &str) -> Result<LaunchedKernel, AdapterError> {
         let label = program.display().to_string();
         let agent = agent.to_owned();
@@ -69,9 +73,17 @@ impl LaunchedKernel {
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let port = free_port()?;
+            // Held until the kernel stops, or fails to start.
+            let default = (attempts == 1).then(DefaultPort::claim).flatten();
+            let port = match default {
+                Some(_) => DEFAULT_PORT,
+                None => free_port()?,
+            };
             match Self::start_on(program, label, port, &args(port)) {
-                Ok(k) => return Ok(k),
+                Ok(mut k) => {
+                    k._default_port = default;
+                    return Ok(k);
+                }
                 Err((_, true)) if attempts < 3 => continue,
                 Err((e, _)) => return Err(e),
             }
@@ -110,6 +122,7 @@ impl LaunchedKernel {
             child,
             _stdin: stdin,
             port,
+            _default_port: None,
         };
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -354,6 +367,34 @@ fn parse_version(word: &str) -> Option<(u32, u32, u32)> {
     parts.next().is_none().then_some(v)
 }
 
+/// The claim of one of this process's kernels to port 12121. Two started at
+/// the same moment could both find it free, and a kernel that then cannot
+/// have it does not always exit.
+struct DefaultPort;
+
+static DEFAULT_PORT_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+impl DefaultPort {
+    /// The claim, if no program has the port. Soar shares its port on
+    /// Windows (`SO_REUSEADDR`), so a second kernel there would not fail to
+    /// start; hence the attempt to connect.
+    fn claim() -> Option<DefaultPort> {
+        if DEFAULT_PORT_CLAIMED.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let claim = DefaultPort;
+        let free = TcpStream::connect(("127.0.0.1", DEFAULT_PORT)).is_err()
+            && TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).is_ok();
+        free.then_some(claim)
+    }
+}
+
+impl Drop for DefaultPort {
+    fn drop(&mut self) {
+        DEFAULT_PORT_CLAIMED.store(false, Ordering::SeqCst);
+    }
+}
+
 /// A port that is free now, below the range the system hands out for
 /// outgoing connections (which could take it before the kernel binds it).
 ///
@@ -365,7 +406,7 @@ fn parse_version(word: &str) -> Option<(u32, u32, u32)> {
 fn free_port() -> Result<u16, AdapterError> {
     use std::collections::HashSet;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
     static CALLS: AtomicU32 = AtomicU32::new(0);
     static GIVEN: Mutex<Option<HashSet<u16>>> = Mutex::new(None);
 
@@ -398,6 +439,16 @@ mod tests {
     #[test]
     fn finds_a_free_port() {
         assert!(free_port().unwrap() > 0);
+    }
+
+    #[test]
+    fn only_one_kernel_has_the_default_port() {
+        // Another program may have it where the tests run.
+        if let Some(claim) = DefaultPort::claim() {
+            assert!(DefaultPort::claim().is_none());
+            drop(claim);
+            assert!(DefaultPort::claim().is_some());
+        }
     }
 
     #[test]
