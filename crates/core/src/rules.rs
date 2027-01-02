@@ -5,7 +5,7 @@
 //! Like the state views, everything is read through ordinary commands
 //! (`print --filename --name`, `matches --wmes`, `firing-counts`, `print`),
 //! so it works with any kernel adapter. The parsers take the text that
-//! Soar 9.6 prints. Soar-Rust has no `print --filename`; for
+//! Soar 9.6 prints. Soar-Rust before 0.1.0 has no `print --filename`; for
 //! it a rule's file is found by reading the files the debugger
 //! sourced ([`rules_in_sources`]).
 
@@ -44,7 +44,8 @@ pub struct RuleInfo {
 }
 
 /// Reads `path: name` lines from `print --filename --name`. A rule typed at
-/// the prompt has the file `_unknown_`, read as none.
+/// the prompt has the file `_unknown_`, read as none. An RL rule's line goes
+/// on with its update count, value and evidence, which are dropped.
 pub fn parse_rule_list(text: &str) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -56,6 +57,8 @@ pub fn parse_rule_list(text: &str) -> Vec<(String, Option<String>)> {
             Some((file, name)) => (Some(file.trim()), name.trim()),
             None => (None, line),
         };
+        let rl = crate::memories::rl_line(name);
+        let name = rl.as_ref().map_or(name, |v| &v.rule);
         if name.is_empty() || name.contains(char::is_whitespace) {
             continue;
         }
@@ -75,7 +78,7 @@ pub fn parse_rule_names(text: &str) -> Vec<String> {
 }
 
 /// Whether a kernel's error says its `print` has no `--filename` option
-/// (Soar-Rust: "print option 'filename' is not yet
+/// (Soar-Rust before 0.1.0: "print option 'filename' is not yet
 /// implemented").
 pub fn lacks_filename_option(error: &str) -> bool {
     error.contains("filename") && error.contains("not yet implemented")
@@ -273,7 +276,14 @@ fn rule_header(source: &str, from: usize) -> Option<(String, usize)> {
         .chars()
         .take_while(|c| !c.is_whitespace() && *c != '}' && *c != '(')
         .collect();
-    (!name.is_empty()).then_some((name.trim_matches('"').to_owned(), open))
+    // Soar prints a name that could be read as something else in bars
+    // (`|p*a|`), but its commands take it only without them.
+    let name = name.trim_matches('"');
+    let name = name
+        .strip_prefix('|')
+        .and_then(|n| n.strip_suffix('|'))
+        .unwrap_or(name);
+    (!name.is_empty()).then_some((name.to_owned(), open))
 }
 
 /// The offset of the brace that closes the one at `open`, and how many
@@ -1007,13 +1017,17 @@ mod tests {
 
     #[test]
     fn lists_rules_with_files_and_roles() {
-        let list = parse_rule_list("/a/b.soar: wj*propose*fill \n_unknown_: typed*rule \nbare \n");
+        let list = parse_rule_list(
+            "/a/b.soar: wj*propose*fill \n_unknown_: typed*rule \nbare \n/a/b.soar: rl*left  2.000000 1.104894  count 2 variance 0.1 simulated 0\nnot a rule\n",
+        );
         assert_eq!(
             list[0],
             ("wj*propose*fill".into(), Some("/a/b.soar".into()))
         );
         assert_eq!(list[1], ("typed*rule".into(), None));
         assert_eq!(list[2], ("bare".into(), None));
+        assert_eq!(list[3], ("rl*left".into(), Some("/a/b.soar".into())));
+        assert_eq!(list.len(), 4);
         assert_eq!(role_of("wj*apply*pour*empty", "user"), "apply");
         assert_eq!(role_of("chunk-1*d3", "chunk"), "chunk");
         assert_eq!(role_of("top-goal*halt", "default"), "other");
@@ -1074,9 +1088,10 @@ mod tests {
     #[test]
     fn splits_print_all_output() {
         let r = split_rules(
-            "sp {a\n (state <s>)\n -->\n (<s> ^x 1)\n}\n\nsp {b\n (state <s>)\n -->\n (<s> ^y 2)\n}\n",
+            "sp {|a*b|\n (state <s>)\n -->\n (<s> ^x 1)\n}\n\nsp {b\n (state <s>)\n -->\n (<s> ^y 2)\n}\n",
         );
         assert_eq!(r.len(), 2);
+        assert_eq!(r[0].0, "a*b");
         assert!(r[1].1.contains("^y 2"));
     }
 }

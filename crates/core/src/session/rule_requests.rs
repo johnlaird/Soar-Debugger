@@ -121,7 +121,7 @@ impl Session {
     }
 
     /// `print --filename <rest>`, or `print <rest>` on a kernel whose `print`
-    /// has no `--filename` (Soar-Rust). The flag says
+    /// has no `--filename` (Soar-Rust before 0.1.0). The flag says
     /// whether the kernel named files. (Such kernels answer with a
     /// warning, which is not an error, so the text is checked too.)
     pub(super) fn print_with_files(
@@ -314,7 +314,11 @@ impl Session {
         let more = found.len().saturating_sub(MAX_WHY_NOT);
         let mut candidates = Vec::new();
         for (rule, action, exact) in found.into_iter().take(MAX_WHY_NOT) {
-            let m = parse_matches(&self.checked(&agent, &format!("matches {rule}"))?);
+            // Soar-Rust prints justifications but has no matches for them.
+            let Ok(text) = self.checked(&agent, &format!("matches {rule}")) else {
+                continue;
+            };
+            let m = parse_matches(&text);
             candidates.push(rules::WhyNotCandidate {
                 action: format!("({} ^{} {})", action.id, action.attr, action.value),
                 exact,

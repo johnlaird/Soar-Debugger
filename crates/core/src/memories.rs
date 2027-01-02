@@ -3,7 +3,7 @@
 //!
 //! Each module's view appears only when the kernel has the module: a
 //! command the kernel does not know fails, and the module is then absent
-//! (Soar-Rust 0.0.3, for example, has no `explain`).
+//! (Soar-Rust before 0.1.0, for example, has no `explain`).
 
 use serde::{Deserialize, Serialize};
 
@@ -161,23 +161,29 @@ pub struct RlValue {
     pub updates: u64,
 }
 
-/// Parses `print --rl`: `name [beta h] updates value` per line.
+/// Parses `print --rl`, one rule per line (see [`rl_line`]).
 pub fn parse_rl(text: &str) -> Vec<RlValue> {
-    text.lines()
-        .filter_map(|l| {
-            let words: Vec<&str> = l.split_whitespace().collect();
-            if words.len() < 3 {
-                return None;
-            }
-            let value = words[words.len() - 1].parse().ok()?;
-            let updates = words[words.len() - 2].parse::<f64>().ok()? as u64;
-            Some(RlValue {
-                rule: words[0].to_owned(),
-                value,
-                updates,
-            })
-        })
-        .collect()
+    text.lines().filter_map(rl_line).collect()
+}
+
+/// An RL rule as the kernel lists it: `name [beta h] updates value`. With
+/// `decide confidence` on, Soar-Rust adds its evidence after the value:
+/// `count 20 variance 0.16 simulated 0`.
+pub fn rl_line(line: &str) -> Option<RlValue> {
+    let (rule, rest) = line.trim().split_once(char::is_whitespace)?;
+    let numbers = rest
+        .split_whitespace()
+        .take_while(|w| *w != "count")
+        .map(|w| w.parse::<f64>().ok())
+        .collect::<Option<Vec<f64>>>()?;
+    let [.., updates, value] = numbers[..] else {
+        return None;
+    };
+    Some(RlValue {
+        rule: rule.to_owned(),
+        value,
+        updates: updates as u64,
+    })
 }
 
 /// Chunks and justifications the explainer recorded, from
@@ -447,6 +453,11 @@ mod tests {
     #[test]
     fn rl_values() {
         let v = parse_rl("rl*right*value  8.000000 7.940117\nrl*left*value  0.000000 0\n");
+        let evidence = "rl*a  20.000000 0.570545  count 20 variance 0.159781 simulated 0\nrl*b 0.1 0.2 3 0.5\nno such rule\n";
+        let e = parse_rl(evidence);
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].updates, e[0].value), (20, 0.570545));
+        assert_eq!((e[1].updates, e[1].value), (3, 0.5));
         assert_eq!(v[0].rule, "rl*right*value");
         assert_eq!(v[0].updates, 8);
         assert!((v[0].value - 7.940117).abs() < 1e-9);

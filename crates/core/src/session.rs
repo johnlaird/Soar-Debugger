@@ -2514,12 +2514,12 @@ mod tests {
         assert!(stats.get("tokens").is_none(), "{stats}");
     }
 
-    /// Soar-Rust has no `print --filename`: the rule
+    /// Soar-Rust before 0.1.0 has no `print --filename`; with or without it, the rule
     /// browser still lists and shows rules, with files read from the
     /// sourced files, and no warning.
     #[cfg(feature = "soar-rust")]
     #[test]
-    fn embedded_kernels_show_rules_without_print_filename() {
+    fn embedded_kernels_show_rules_with_files() {
         {
             let kernel = "soar-rust";
             let dir = std::env::temp_dir().join(format!("{kernel}-rules-{}", std::process::id()));

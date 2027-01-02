@@ -30,12 +30,12 @@ The [user manual](docs/manual/user-manual.md) explains the debugger in full.
 
 To debug an application's agent (such as DroneSoar or THOR-Soar), or to run it on Soar-Rust, see the [application integration guide](docs/integration/app-integration-guide.md).
 
-The debugger opens on a connect panel. Its first row starts a kernel: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered), **Start Soar-Rust** (linked into the debugger, and can step back). Below it is the agent file to load (Browse…), and last, **Attach to a running kernel** over SML.
+The debugger opens on a connect panel. First comes the agent file to load (Browse…), then the kernel to start: **Start CSoar** (runs Soar 9.6's `soar` program, picked once by program or install folder and remembered) or **Start Soar-Rust** (the newest one installed, or the copy linked into the debugger; it can step back). Below those are resuming from a checkpoint and **Attach to a running kernel** over SML.
 
 Then:
 
 - **Run controls**: step a phase, step a decision, run N decisions, run, stop; a watch-level menu; the decision counter and a running light.
-- **Stepping back** (embedded Soar-Rust only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. Kernels reached over SML offer *Re-run to here (init-soar)* instead.
+- **Stepping back** (Soar-Rust only): *Step back* puts the agent back one decision, *Back* goes to the latest earlier breakpoint hit (or as far as the snapshots go), and *Go back to here* in the timeline's look-back bar restores any earlier decision. The agent is then exactly as it was at the end of that decision, random choices included, so running on continues from there; the timeline drops what came after, and the trace keeps it below a "Stepped back" line. CSoar offers *Re-run to here (init-soar)* instead.
 - **Agents**: one tab per agent in the kernel; `+` creates another. Each agent has its own trace and prompt.
 - **Source…** in the toolbar picks a `.soar` file in the system dialog and sources it.
 - **Command buttons** below the prompt run Soar commands, like the Java debugger's; **Edit buttons** adds, edits and removes them, and they are kept between sessions.
